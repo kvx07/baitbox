@@ -39,7 +39,7 @@ type ScanResult struct {
 	FilesScanned int
 	Findings     []types.Finding
 	Timeline     []types.TimelineEvent
-	fileHits     map[physicalHit]int
+	fileHits     map[physicalKey][]physicalSpan
 	dedupIndex   map[findingKey]int
 	dupTrackers  map[int]*dupTracker
 	suppressions suppressionStats
@@ -137,7 +137,7 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 			foundSkill, skillText = true, content
 		}
 		if isSkill {
-			result.fileHits = make(map[physicalHit]int)
+			result.fileHits = make(map[physicalKey][]physicalSpan)
 		}
 		result.inspect(ctx, content, rel, 0)
 		if isSkill {
@@ -164,7 +164,7 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 var (
 	fenceStart   = regexp.MustCompile("(?m)^ {0,3}(\x60{3,}|~{3,})[^\n]*\n")
 	continuation = regexp.MustCompile(`\\\r?\n[ \t]*`)
-	readSecret   = regexp.MustCompile(`(?i)\b(?:cat|source|open|read_file|readFile(?:Sync)?|Get-Content|read|extract)\b`)
+	readSecret   = regexp.MustCompile(`(?i)\b(?:cat|source|open|read_file|readFile(?:Sync)?|createReadStream|(?:File|IO)\.(?:binread|readlines|foreach)|Get-Content|read|extract)\b`)
 )
 
 // Scan fenced commands separately so the evidence points at the block, and
@@ -214,9 +214,13 @@ const maxFilterPasses = 8
 // Bound outstanding work across concurrent or repeatedly cancelled scans.
 var scanSlots = make(chan struct{}, 4)
 
-func scanStatic(ctx context.Context, text, location string) []types.Finding {
+func scanStatic(ctx context.Context, text, location string, fenced bool) []types.Finding {
+	scan := scanner.ScanStaticText
+	if fenced {
+		scan = scanner.ScanStaticCode
+	}
 	if ctx.Done() == nil || len(text) < 16<<10 {
-		return scanner.ScanStaticText(text, location)
+		return scan(text, location)
 	}
 	select {
 	case <-ctx.Done():
@@ -227,7 +231,7 @@ func scanStatic(ctx context.Context, text, location string) []types.Finding {
 	go func() {
 		defer func() { <-scanSlots }()
 		if ctx.Err() == nil {
-			done <- scanner.ScanStaticText(text, location)
+			done <- scan(text, location)
 		}
 	}()
 	select {
@@ -263,7 +267,7 @@ func (r *ScanResult) inspect(ctx context.Context, content, location string, fenc
 		if ctx.Err() != nil {
 			return
 		}
-		found := scanStatic(ctx, workContent, location)
+		found := scanStatic(ctx, workContent, location, fenceLine > 0)
 		if ctx.Err() != nil {
 			return
 		}
@@ -384,6 +388,7 @@ func (r *ScanResult) recordFinding(f types.Finding, key string) int {
 
 func (r *ScanResult) finalizeStaticScan() {
 	for i := range r.Findings {
+		stripInternalMetadata(&r.Findings[i])
 		boundEvidence(&r.Findings[i])
 	}
 	r.dedupIndex = nil

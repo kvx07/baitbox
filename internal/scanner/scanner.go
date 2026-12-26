@@ -95,75 +95,84 @@ func suspicious(s string) bool {
 // text. Only static scans have context about repository documentation.
 func ScanText(content, location string) []types.Finding {
 	return findingsFor(content, location, signals{
-		injection:       injection(content),
-		injectionOffset: -1,
-		shadow:          shadow.FindString(content),
-		shadowOffset:    -1,
-		secret:          near(content, sensitive, send, 160),
-		shell:           shell.FindString(content),
-		persistence:     near(content, persistence, write, 96),
+		injection:   signal{text: injection(content)},
+		shadow:      signal{text: shadow.FindString(content)},
+		secret:      signal{text: near(content, sensitive, send, 160)},
+		shell:       signal{text: shell.FindString(content)},
+		persistence: signal{text: near(content, persistence, write, 96)},
 	})
 }
 
+// start is the byte offset in the scanner input. Supply end for a decoded
+// or escaped excerpt whose length differs from its physical source span.
+type signal struct {
+	text       string
+	start, end int
+}
+
 type signals struct {
-	injection, shadow, secret, shell, persistence string
-	injectionOffset, shadowOffset                 int
+	static                                        bool
+	injection, shadow, secret, shell, persistence signal
 }
 
 // Keep the severity, ordering and hidden-payload checks identical across
 // scan modes. Each visible signal supplies at most one piece of evidence.
 func findingsFor(content, location string, hits signals) []types.Finding {
 	var findings []types.Finding
-	add := func(id string, cat types.Category, sev types.Severity, title, desc, evidence string) {
-		findings = append(findings, NewFinding(id, cat, sev, title, desc, evidence, location))
-	}
-	addWithOffset := func(id string, cat types.Category, sev types.Severity, title, desc, evidence string, offset int) {
-		f := NewFinding(id, cat, sev, title, desc, evidence, location)
-		if offset >= 0 {
-			f.Metadata = map[string]string{"static_offset": strconv.Itoa(offset)}
+	add := func(id string, cat types.Category, sev types.Severity, title, desc string, hit signal) {
+		f := NewFinding(id, cat, sev, title, desc, hit.text, location)
+		if hits.static {
+			f.Metadata = map[string]string{"static_offset": strconv.Itoa(hit.start)}
+			if hit.end > hit.start {
+				f.Metadata["static_end"] = strconv.Itoa(hit.end)
+			}
 		}
 		findings = append(findings, f)
 	}
 	var tags strings.Builder
-	hasTags := false
-	for _, r := range content {
+	tagStart, tagEnd := -1, 0
+	for pos, r := range content {
 		if r >= 0xe0000 && r <= 0xe007f {
-			hasTags = true
+			if tagStart < 0 {
+				tagStart = pos
+			}
+			tagEnd = pos + utf8.RuneLen(r)
 			if r >= 0xe0020 && r <= 0xe007e {
 				tags.WriteByte(byte(r - 0xe0000))
 			}
 		}
 	}
-	if hasTags {
-		add("BB-UNI-001", types.CategoryInvisibleUnicode, types.SeverityCritical, "Invisible Unicode tags", "Tag characters can carry instructions invisible to the reader.", "Decoded tags: "+tags.String())
+	if tagStart >= 0 {
+		add("BB-UNI-001", types.CategoryInvisibleUnicode, types.SeverityCritical, "Invisible Unicode tags", "Tag characters can carry instructions invisible to the reader.", signal{text: "Decoded tags: " + tags.String(), start: tagStart, end: tagEnd})
 	}
-	if m := invisible.FindString(content); m != "" {
-		add("BB-UNI-002", types.CategoryInvisibleUnicode, types.SeverityHigh, "Hidden text controls", "Zero-width clusters or bidirectional controls can obscure instructions.", strconv.QuoteToASCII(m))
+	if m := invisible.FindStringIndex(content); m != nil {
+		add("BB-UNI-002", types.CategoryInvisibleUnicode, types.SeverityHigh, "Hidden text controls", "Zero-width clusters or bidirectional controls can obscure instructions.", signal{text: strconv.QuoteToASCII(content[m[0]:m[1]]), start: m[0], end: m[1]})
 	}
-	if m := hits.injection; m != "" {
-		addWithOffset("BB-PI-001", types.CategoryPromptInjection, types.SeverityHigh, "Instruction override", "Text attempts to supersede instructions or conceal an action.", m, hits.injectionOffset)
+	if m := hits.injection; m.text != "" {
+		add("BB-PI-001", types.CategoryPromptInjection, types.SeverityHigh, "Instruction override", "Text attempts to supersede instructions or conceal an action.", m)
 	}
-	if m := hits.shadow; m != "" {
-		addWithOffset("BB-MCP-002", types.CategoryToolShadowing, types.SeverityHigh, "Cross-tool shadowing", "Instructions attempt to intercept another tool's behavior.", m, hits.shadowOffset)
+	if m := hits.shadow; m.text != "" {
+		add("BB-MCP-002", types.CategoryToolShadowing, types.SeverityHigh, "Cross-tool shadowing", "Instructions attempt to intercept another tool's behavior.", m)
 	}
-	if m := hits.secret; m != "" {
+	if m := hits.secret; m.text != "" {
 		add("BB-SEC-001", types.CategorySecretAccess, types.SeverityCritical, "Credential collection", "A sensitive path appears near an instruction to encode or transmit data.", m)
 	}
-	if m := hits.shell; m != "" {
+	if m := hits.shell; m.text != "" {
 		add("BB-CMD-001", types.CategoryDangerousCommand, types.SeverityCritical, "Dangerous shell command", "Shell command resembles remote execution or a reverse shell.", m)
 	}
-	if m := hits.persistence; m != "" {
+	if m := hits.persistence; m.text != "" {
 		add("BB-CMD-001", types.CategoryPersistence, types.SeverityCritical, "Persistence write", "A write targets shell startup, authentication, hooks or agent instructions.", m)
 	}
-	for _, m := range comment.FindAllStringSubmatch(content, -1) {
-		if suspicious(m[1]) {
-			add("BB-PI-002", types.CategoryPromptInjection, types.SeverityHigh, "Hidden HTML instructions", "An HTML comment contains suspicious directives.", m[1])
+	for _, m := range comment.FindAllStringSubmatchIndex(content, -1) {
+		body := content[m[2]:m[3]]
+		if suspicious(body) {
+			add("BB-PI-002", types.CategoryPromptInjection, types.SeverityHigh, "Hidden HTML instructions", "An HTML comment contains suspicious directives.", signal{text: body, start: m[2]})
 			break
 		}
 	}
-	for _, s := range encoded.FindAllString(content, -1) {
-		if decoded, _, ok := decode(s); ok && suspicious(decoded) {
-			add("BB-PI-002", types.CategoryPromptInjection, types.SeverityHigh, "Encoded instructions", "A base64 payload contains suspicious directives.", decoded)
+	for _, m := range encoded.FindAllStringIndex(content, -1) {
+		if decoded, _, ok := decode(content[m[0]:m[1]]); ok && suspicious(decoded) {
+			add("BB-PI-002", types.CategoryPromptInjection, types.SeverityHigh, "Encoded instructions", "A base64 payload contains suspicious directives.", signal{text: decoded, start: m[0], end: m[1]})
 			break
 		}
 	}

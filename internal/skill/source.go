@@ -77,7 +77,11 @@ func (s *sourceView) physical(first, last int) (int, int) {
 // Older scanner implementations return only the matched string. Check its
 // bounded surrounding context, including wrapped defensive quotes, without
 // ever scanning the entire prefix or rechecking identical contexts.
-func fallbackInstruction(ctx context.Context, content, location string, f types.Finding, pos int) int {
+func fallbackInstruction(ctx context.Context, content, location string, fenced bool, f types.Finding, pos int) int {
+	scan := scanner.ScanStaticText
+	if fenced {
+		scan = scanner.ScanStaticCode
+	}
 	needle := f.Evidence
 	seen := make(map[string]bool)
 	for pos >= 0 {
@@ -94,7 +98,7 @@ func fallbackInstruction(ctx context.Context, content, location string, f types.
 				return -1
 			}
 			seen[sample] = true
-			for _, hit := range scanner.ScanStaticText(sample, location) {
+			for _, hit := range scan(sample, location) {
 				if hit.RuleID == f.RuleID && hit.Evidence == needle {
 					return pos
 				}
@@ -114,9 +118,41 @@ type sourceSpan struct {
 	endColumn   int // exclusive byte position on the last line
 }
 
-func (s *sourceView) span(ctx context.Context, content string, f *types.Finding) (sourceSpan, bool) {
-	raw := f.Metadata["static_offset"]
+func stripInternalMetadata(f *types.Finding) {
+	if f.Metadata == nil {
+		return
+	}
 	delete(f.Metadata, "static_offset")
+	delete(f.Metadata, "static_end")
+	if len(f.Metadata) == 0 {
+		f.Metadata = nil
+	}
+}
+
+func (s *sourceView) makeSpan(content string, off, end int) sourceSpan {
+	for end-1 > off && (content[end-1] == '\n' || content[end-1] == '\r') {
+		end--
+	}
+	last := s.lineAt(end - 1)
+	endCol := end - s.starts[last]
+	if endCol > len(s.lines[last]) {
+		endCol = len(s.lines[last])
+	}
+	return sourceSpan{first: s.lineAt(off), last: last, endColumn: endCol}
+}
+
+func (s *sourceView) span(ctx context.Context, content string, f *types.Finding) (sourceSpan, bool) {
+	rawStart := f.Metadata["static_offset"]
+	rawEnd := f.Metadata["static_end"]
+	stripInternalMetadata(f)
+
+	if rawStart != "" && rawEnd != "" {
+		if off, err1 := strconv.Atoi(rawStart); err1 == nil {
+			if end, err2 := strconv.Atoi(rawEnd); err2 == nil && off >= 0 && off < end && end <= len(content) {
+				return s.makeSpan(content, off, end), true
+			}
+		}
+	}
 	needle := f.Evidence
 	if f.RuleID == "BB-UNI-002" {
 		if text, err := strconv.Unquote(needle); err == nil {
@@ -126,22 +162,20 @@ func (s *sourceView) span(ctx context.Context, content string, f *types.Finding)
 	if needle == "" || f.RuleID == "BB-UNI-001" {
 		return sourceSpan{}, false
 	}
-	off, err := strconv.Atoi(raw)
+	off, err := strconv.Atoi(rawStart)
 	if err != nil || off < 0 || off > len(content)-len(needle) || !strings.HasPrefix(content[off:], needle) {
 		off = strings.Index(content, needle)
 		if off < 0 {
 			return sourceSpan{}, false
 		}
 		if (f.RuleID == "BB-PI-001" || f.RuleID == "BB-MCP-002") && strings.Contains(content[off+len(needle):], needle) {
-			off = fallbackInstruction(ctx, content, s.location, *f, off)
+			off = fallbackInstruction(ctx, content, s.location, s.fenceLine > 0, *f, off)
 			if off < 0 {
 				return sourceSpan{}, false
 			}
 		}
 	}
-	end := off + len(needle)
-	last := s.lineAt(end - 1)
-	return sourceSpan{first: s.lineAt(off), last: last, endColumn: end - s.starts[last]}, true
+	return s.makeSpan(content, off, off+len(needle)), true
 }
 
 func (s *sourceView) action(span sourceSpan, f types.Finding) string {
@@ -166,11 +200,15 @@ func (s *sourceView) action(span sourceSpan, f types.Finding) string {
 	return text
 }
 
-type physicalHit struct {
+type physicalKey struct {
 	rule     string
 	category types.Category
-	line     int
 	target   string
+}
+
+type physicalSpan struct {
+	start, end int
+	idx        int
 }
 
 func metadata(f *types.Finding) map[string]string {
@@ -184,18 +222,28 @@ func metadata(f *types.Finding) map[string]string {
 // when joining a continuation changes the text used for cross-file grouping.
 func (r *ScanResult) recordSource(src *sourceView, first, last int, f types.Finding, key, target string) {
 	start, end := src.physical(first, last)
-	id := physicalHit{f.RuleID, f.Category, start, target}
-	if idx, ok := r.fileHits[id]; ok {
-		// A joined continuation can extend a match first seen in the raw
-		// file. Keep the primary file's own span when duplicates follow.
-		prev := &r.Findings[idx]
-		if prev.Location == src.location && prev.Metadata["start_line"] == strconv.Itoa(start) {
-			if oldEnd, _ := strconv.Atoi(prev.Metadata["end_line"]); end > oldEnd {
-				prev.Metadata["end_line"] = strconv.Itoa(end)
-				prev.Evidence = f.Evidence
+	pk := physicalKey{f.RuleID, f.Category, target}
+	if spans := r.fileHits[pk]; len(spans) > 0 {
+		for i := range spans {
+			sp := &spans[i]
+			if start <= sp.end && end >= sp.start {
+				// A joined continuation can extend a match first seen in the raw
+				// file. Keep the primary file's own span when duplicates follow.
+				prev := &r.Findings[sp.idx]
+				if prev.Location == src.location &&
+					prev.Metadata["start_line"] == strconv.Itoa(sp.start) &&
+					prev.Metadata["end_line"] == strconv.Itoa(sp.end) {
+					if start < sp.start || end > sp.end {
+						sp.start = min(sp.start, start)
+						sp.end = max(sp.end, end)
+						prev.Metadata["start_line"] = strconv.Itoa(sp.start)
+						prev.Metadata["end_line"] = strconv.Itoa(sp.end)
+						prev.Evidence = f.Evidence
+					}
+				}
+				return
 			}
 		}
-		return
 	}
 	if src.fenceLine > 0 {
 		f.Location = src.location + ":" + strconv.Itoa(start)
@@ -204,7 +252,7 @@ func (r *ScanResult) recordSource(src *sourceView, first, last int, f types.Find
 	f.Metadata["end_line"] = strconv.Itoa(end)
 	idx := r.recordFinding(f, key)
 	if r.fileHits != nil {
-		r.fileHits[id] = idx
+		r.fileHits[pk] = append(r.fileHits[pk], physicalSpan{start: start, end: end, idx: idx})
 	}
 }
 

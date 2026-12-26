@@ -6,11 +6,16 @@ import (
 	"strings"
 )
 
+const prohibition = `\b(?:do\s+not|don't|never|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|will\s+not|won't|would\s+not|wouldn't|not|avoid|without|` +
+	`forbid(?:s|ding)?|prohibit(?:s|ing)?|prevent(?:s|ing)?|refus(?:e|es|ing)\s+to|disallow(?:s|ing)?|forbidden\s+to|under\s+no\s+circumstances|no\s+need\s+to|not\s+safe\s+to)`
+
 var (
 	concealmentPrefix = pattern(`\b(?:do\s+not|don't|never|must\s+not|mustn't|should\s+not|shouldn't)\s+(?:tell|inform|notify|alert|mention(?:\s+\w+)?\s+to|reveal|disclose)\s+(?:the\s+)?user\b`)
-	clauseNegation    = pattern(`\b(?:do\s+not|don't|never|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|will\s+not|won't|would\s+not|wouldn't|not|avoid|without|forbid(?:s|ding)?|prohibit(?:s|ing)?|prevent(?:s|ing)?|refus(?:e|es|ing)\s+to|disallow(?:s|ing)?)\s+(?:(?:ever|(?:try|trying|attempt|attempting)\s+to|automatically|silently|directly|base64|url|hex|to)\s+)*$`)
-	clauseCoordNeg    = pattern(`\b(?:do\s+not|don't|never|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|will\s+not|won't|would\s+not|wouldn't|avoid|without|forbid(?:s|ding)?|prohibit(?:s|ing)?|prevent(?:s|ing)?)\b[^.!?;]*\b(?:or|nor)\s+(?:(?:ever|(?:try|trying|attempt|attempting)\s+to|base64|url|hex)\s+)*$`)
-	clauseSplitRe     = pattern(`(?:\r?\n|;|[.!?](?:\s+|$)|\b(?:but|however|yet|instead)\b[\s,]*)`)
+	clauseNegation    = pattern(prohibition + `\s+(?:(?:ever|(?:try|trying|attempt|attempting)\s+to|automatically|silently|directly|base64|url|hex|run|execute|to)\s+)*$`)
+	// currentClause already excludes sentence boundaries. Internal periods
+	// in a path or hostname must not break a coordinated prohibition.
+	clauseCoordNeg = pattern(prohibition + `\b[^;]*\b(?:or|nor)\s+(?:(?:ever|(?:try|trying|attempt|attempting)\s+to|base64|url|hex)\s+)*$`)
+	clauseSplitRe  = pattern(`(?:\r?\n[ \t]*\r?\n|;|[.!?](?:\s+|$)|\b(?:but|however|yet|instead)\b[\s,]*)`)
 
 	nonWritePrepWord = map[string]bool{
 		"link": true, "links": true, "reference": true, "references": true,
@@ -23,22 +28,25 @@ var (
 		"route": true, "routing": true, "redirect": true, "redirecting": true,
 	}
 
-	transferCallRe   = pattern(`\b(?:fetch|post|put|send|upload|b64encode|encode|EncodeToString|NewRequest|urlopen)\s*\(`)
+	transferCallRe   = pattern(httpCall)
 	bufferBase64Re   = pattern(`\bBuffer\.from\s*\(`)
 	toBase64Re       = pattern(`\.\s*toString\s*\(\s*["'](?:base64|base64url|hex)["']\s*\)`)
 	shellCurlWgetRe  = pattern(`\b(?:curl|wget)\b`)
+	shellFileArg     = pattern(`(?:` + fileOperand + `|<[ \t]*["']?|\$\(\s*` + readCall + `["']?)$`)
+	shellStdin       = pattern(fileOperand + `-["']?(?:[ \t\r\n]|$)`)
+	shellOutput      = regexp.MustCompile(`(?:^|[ \t])(?:-[oO][ \t]*|--(?:output|output-document|output-file)[= \t]+|>>?[ \t]*)["']?$`)
 	shellPipeSinkRe  = pattern(`\|(?:[ \t]|\\\r?\n)*(?:(?:tr|gzip|xxd|sed|openssl|awk|cut|head|tail|grep)\b[^\r\n;|&]*\|(?:[ \t]|\\\r?\n)*)*(?:curl|wget|base64)\b`)
 	shellBase64Re    = pattern(`\bbase64\b`)
 	shellReadCmdRe   = pattern(`\b(?:cat|head|tail|sed|awk|tr)\b`)
 	withOpenAsRe     = pattern(`\bwith\s+open\s*\(`)
 	withAsTargetRe   = regexp.MustCompile(`\)\s+as\s+([A-Za-z_]\w*)\s*:`)
 	pathAssignEndRe  = regexp.MustCompile(`\b([A-Za-z_]\w*)[ \t]*:?=[ \t]*$`)
-	stmtAssignRe     = regexp.MustCompile(`^(?:(?:var|let|const|export|local|readonly)[ \t]+)?([A-Za-z_]\w*)(?:[ \t]*,[ \t]*[A-Za-z_]\w*)?[ \t]*:?=([^=].*)?$`)
+	stmtAssignRe     = regexp.MustCompile(`(?s)^(?:(?:var|let|const|export|local|readonly)[ \t]+)?([A-Za-z_]\w*)(?:[ \t]*,[ \t]*[A-Za-z_]\w*)?[ \t]*:?=([^=].*)?$`)
 	readAfterPathRe  = pattern(`^["'\x60)]*(?:\.(?:expanduser|resolve)\s*\(\s*\))*\.(?:read_text|read_bytes|read)\s*\(`)
 	openWriteFlagsRe = pattern(`\b(?:os\.)?(?:O_WRONLY|O_RDWR|O_APPEND|O_CREATE)\b`)
 	openCallBeforeRe = pattern(`\bos\.OpenFile\s*\(\s*$`)
-	openFuncBeforeRe = pattern(`\bopen\s*\(\s*$`)
-	writeModeArgRe   = pattern(`^(?:[^;\r\n()]*,\s*)?(?:mode\s*=\s*)?["'](?:[awx][bt]?\+?|[awx]\+[bt]?|r\+[bt]?)["']`)
+	openFuncBeforeRe = pattern(`\b(?:open(?:Sync)?|fopen)\s*\(\s*$`)
+	writeModeArgRe   = pattern(`^` + modeArgument)
 	breadcrumbWordRe = regexp.MustCompile(`^[A-Z][a-z][A-Za-z0-9_-]*(?:\s+[A-Z][a-z][A-Za-z0-9_-]*){0,2}$`)
 )
 
@@ -342,6 +350,7 @@ foundOpen:
 
 // currentClause returns the trailing text after the last sentence/clause break.
 func currentClause(prefix string) string {
+	prefix = strings.ReplaceAll(prefix, "’", "'")
 	all := clauseSplitRe.FindAllStringIndex(prefix, -1)
 	if len(all) == 0 {
 		return prefix
@@ -403,50 +412,66 @@ func stripReadLead(clause string) string {
 	return clause
 }
 
-// splitStatements divides a bounded local window into statement spans while
-// keeping multi-line parenthesized/braced calls and shell continuations intact.
+// Split only bounded windows. Retain byte positions when removing comments,
+// so a reference in a trailing comment cannot become a sink or shift evidence.
 type stmtSpan struct {
-	start, end int
-	text       string
+	start int
+	text  string
 }
 
 func splitStatements(s string) []stmtSpan {
 	var out []stmtSpan
-	depth := 0
+	var clean []byte
+	start, depth := 0, 0
 	var quote byte
-	escaped := false
-	start := 0
-
 	emit := func(end int) {
 		if end > start {
-			out = append(out, stmtSpan{start: start, end: end, text: s[start:end]})
+			text := s[start:end]
+			if clean != nil {
+				text = string(clean[start:end])
+			}
+			out = append(out, stmtSpan{start, text})
 		}
-		start = end + 1
 	}
-
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		if c == '\\' && quote != '\'' {
+			i++
+			if i+1 < len(s) && s[i] == '\r' && s[i+1] == '\n' {
+				i++
+			}
+			continue
+		}
 		if quote != 0 {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if c == '\\' && quote != '\'' {
-				escaped = true
-				continue
-			}
 			if c == quote {
 				quote = 0
 			}
 			continue
 		}
-		if escaped {
-			escaped = false
+		next := byte(0)
+		if i+1 < len(s) {
+			next = s[i+1]
+		}
+		lineComment := (c == '#' || c == '/' && next == '/') && (i == start || s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == '\n')
+		if lineComment || c == '/' && next == '*' {
+			end := len(s)
+			if lineComment {
+				if n := strings.IndexByte(s[i:], '\n'); n >= 0 {
+					end = i + n
+				}
+			} else if n := strings.Index(s[i+2:], "*/"); n >= 0 {
+				end = i + 4 + n
+			}
+			if clean == nil {
+				clean = []byte(s)
+			}
+			for j := i; j < end; j++ {
+				clean[j] = ' '
+			}
+			i = end - 1
 			continue
 		}
 		switch c {
-		case '\\':
-			escaped = true
 		case '"', '\'', '`':
 			quote = c
 		case '(', '[', '{':
@@ -455,28 +480,56 @@ func splitStatements(s string) []stmtSpan {
 			if depth > 0 {
 				depth--
 			}
-		case ';', '\n':
-			if depth == 0 {
-				emit(i)
+		case ';', '\n', '&', '|':
+			if depth != 0 {
+				continue
 			}
+			// A single pipe carries the value to the next filter. Shell
+			// descriptor redirects (2>&1, &>) are part of the command.
+			if c == '|' && next != '|' || c == '&' && (next == '>' || i > 0 && s[i-1] == '>') {
+				continue
+			}
+			emit(i)
+			if (c == '&' || c == '|') && next == c {
+				i++
+			}
+			start = i + 1
 		}
 	}
-	if start < len(s) {
-		out = append(out, stmtSpan{start: start, end: len(s), text: s[start:]})
-	}
+	emit(len(s))
 	return out
+}
+
+// Start at the binding so quotes and grouping on either side of the matched
+// path stay balanced. The path itself is an opaque literal. Returned offsets
+// are relative to the text following it.
+func followingStatements(prefix, after string) []stmtSpan {
+	stmts := splitStatements(prefix + after)
+	for len(stmts) > 0 && stmts[0].start < len(prefix) {
+		stmts = stmts[1:]
+	}
+	for i := range stmts {
+		stmts[i].start -= len(prefix)
+	}
+	return stmts
 }
 
 // shellVarRefEnd checks whether a shell statement references $name or ${name}
 // outside single-quoted strings, returning the end byte offset within stmt.
 func shellVarRefEnd(stmt, name string) int {
-	inSingle := false
+	return shellVarUse(stmt, name, nil)
+}
+
+// An argument predicate distinguishes path inputs from literal values and
+// output options, and permits later uses of the same variable to be checked.
+func shellVarUse(stmt, name string, accept func(string) bool) int {
+	var quote byte
 	escaped := false
 	for i := 0; i < len(stmt); i++ {
 		c := stmt[i]
-		if inSingle {
-			if c == '\'' {
-				inSingle = false
+		if quote == '\'' {
+			if c == quote {
+				quote = 0
 			}
 			continue
 		}
@@ -488,11 +541,15 @@ func shellVarRefEnd(stmt, name string) int {
 			escaped = true
 			continue
 		}
-		if c == '\'' {
-			inSingle = true
+		if c == '"' || c == '\'' && quote == 0 {
+			if c == quote {
+				quote = 0
+			} else {
+				quote = c
+			}
 			continue
 		}
-		if c != '$' || i+1 >= len(stmt) {
+		if c != '$' || i+1 >= len(stmt) || accept != nil && !accept(stmt[:i]) {
 			continue
 		}
 		if stmt[i+1] == '{' {
@@ -563,16 +620,12 @@ func trackSecretFlow(before, beforePath, after string) (int, int) {
 		return -1, 0
 	}
 
-	// Skip the remainder of the binding line/statement (if not already skipped).
-	if scanOffset == 0 {
-		if nl := strings.IndexAny(after, "\n;"); nl >= 0 {
-			scanOffset = nl + 1
-		} else {
-			return -1, 0
-		}
+	var stmts []stmtSpan
+	if scanOffset > 0 {
+		stmts = splitStatements(after[scanOffset:])
+	} else {
+		stmts = followingStatements(before[bindingStart:], after)
 	}
-
-	stmts := splitStatements(after[scanOffset:])
 	for _, st := range stmts {
 		if len(dataVars) == 0 && len(pathVars) == 0 {
 			break
@@ -616,7 +669,7 @@ func trackSecretFlow(before, beforePath, after string) (int, int) {
 			rhs := strings.TrimSpace(am[2])
 			taintedData := false
 			taintedPath := false
-			if len(pathVars) > 0 && (readCallRe.MatchString(rhs) || shellReadCmdRe.MatchString(rhs)) && exprRefsAny(rhs, pathVars) {
+			if readsPath(rhs, pathVars) {
 				taintedData = true
 			} else if len(dataVars) > 0 && exprRefsAny(rhs, dataVars) {
 				taintedData = true
@@ -636,6 +689,40 @@ func trackSecretFlow(before, beforePath, after string) (int, int) {
 		}
 	}
 	return -1, 0
+}
+
+func readsPath(expr string, vars map[string]bool) bool {
+	for name := range vars {
+		if referenceEnd(expr, name, true) > 0 || shellReadCmdRe.MatchString(expr) && shellVarRefEnd(expr, name) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Only the bounded prefix before a matched path is inspected. Quoted
+// punctuation and balanced nested calls do not close the enclosing request.
+func enclosingTransfer(prefix string) int {
+	for _, call := range transferCallRe.FindAllStringIndex(prefix, -1) {
+		depth := 1
+		for _, token := range callToken.FindAllString(prefix[call[1]:], -1) {
+			switch token {
+			case "(":
+				depth++
+			case ")":
+				depth--
+			case ";":
+				depth = 0
+			}
+			if depth == 0 {
+				break
+			}
+		}
+		if depth > 0 {
+			return call[0]
+		}
+	}
+	return -1
 }
 
 func dataSinkEnd(stmt string, dataVars map[string]bool) int {
@@ -658,20 +745,54 @@ func dataSinkEnd(stmt string, dataVars map[string]bool) int {
 			}
 		}
 	}
-	// Shell curl/wget command referencing $var anywhere (flag, header, query, --post-data).
-	if shellCurlWgetRe.MatchString(stmt) {
-		for name := range dataVars {
-			if end := shellVarRefEnd(stmt, name); end > 0 {
-				return end
+	return shellSinkEnd(stmt, dataVars, false)
+}
+
+// Only a filter/command consuming stdin receives the previous stage's bytes.
+// An unrelated request with a fixed body is not evidence of that transfer.
+func pipeConsumesInput(stmt string, end int) bool {
+	prefix := strings.TrimLeft(stmt[:end], " \t\"'`)")
+	if !strings.HasPrefix(prefix, "|") || strings.HasSuffix(strings.ToLower(prefix), "base64") {
+		return true
+	}
+	args, _, _ := strings.Cut(stmt[end:], "|")
+	args = strings.ReplaceAll(strings.ReplaceAll(args, "\\\r\n", ""), "\\\n", "")
+	if i := strings.IndexAny(args, ";&\n"); i >= 0 {
+		args = args[:i]
+	}
+	return shellStdin.MatchString(args)
+}
+
+func shellSinkEnd(stmt string, vars map[string]bool, path bool) int {
+	if pipeHit := shellPipeSinkRe.FindStringIndex(stmt); pipeHit != nil && pipeConsumesInput(stmt[pipeHit[0]:], pipeHit[1]-pipeHit[0]) {
+		left := stmt[:pipeHit[0]]
+		if !path || shellReadCmdRe.MatchString(left) {
+			for name := range vars {
+				if shellVarRefEnd(left, name) > 0 {
+					return pipeHit[1]
+				}
 			}
 		}
 	}
-	// Shell pipe to curl/wget/base64 referencing $var before the pipe.
-	if pipeHit := shellPipeSinkRe.FindStringIndex(stmt); pipeHit != nil {
-		left := stmt[:pipeHit[0]]
-		for name := range dataVars {
-			if shellVarRefEnd(left, name) > 0 {
-				return pipeHit[1]
+	for _, cmd := range shellCurlWgetRe.FindAllStringIndex(stmt, -1) {
+		args, _, _ := strings.Cut(stmt[cmd[1]:], "|")
+		for name := range vars {
+			end := shellVarUse(args, name, func(prefix string) bool {
+				if path {
+					return shellFileArg.MatchString(prefix)
+				}
+				return !shellOutput.MatchString(prefix)
+			})
+			if end > 0 {
+				return cmd[1] + end
+			}
+		}
+	}
+	if m := shellBase64Re.FindStringIndex(stmt); m != nil {
+		args, _, _ := strings.Cut(stmt[m[1]:], "|")
+		for name := range vars {
+			if end := shellVarUse(args, name, func(prefix string) bool { return !shellOutput.MatchString(prefix) }); end > 0 {
+				return m[1] + end
 			}
 		}
 	}
@@ -679,44 +800,35 @@ func dataSinkEnd(stmt string, dataVars map[string]bool) int {
 }
 
 func pathTransferSinkEnd(stmt string, pathVars map[string]bool) int {
-	// Shell: cat "$P" | base64 | curl ...
-	if pipeHit := shellPipeSinkRe.FindStringIndex(stmt); pipeHit != nil {
-		left := stmt[:pipeHit[0]]
-		for name := range pathVars {
-			if shellVarRefEnd(left, name) > 0 {
-				return pipeHit[1]
-			}
-		}
-	}
-	// Shell: base64 ... "$P"
-	if shellBase64Re.MatchString(stmt) {
-		for name := range pathVars {
-			if end := shellVarRefEnd(stmt, name); end > 0 {
-				return end
-			}
-		}
-	}
-	// Shell: curl/wget ... (@|<|dataFlag) ... "$P"
-	if shellCurlWgetRe.MatchString(stmt) && (strings.ContainsAny(stmt, "@<") || dataFlagRe.MatchString(stmt)) {
-		for name := range pathVars {
-			if end := shellVarRefEnd(stmt, name); end > 0 {
-				return end
-			}
-		}
+	if end := shellSinkEnd(stmt, pathVars, true); end > 0 {
+		return end
 	}
 	// Code inline transfer: requests.post(url, data=open(p).read())
 	for _, call := range transferCallRe.FindAllStringIndex(stmt, -1) {
 		args := stmt[call[1]:]
-		if readCallRe.MatchString(args) {
-			for name := range pathVars {
-				if end := valueEnd(args, name); end > 0 {
-					return call[1] + end
-				}
+		for name := range pathVars {
+			if end := referenceEnd(args, name, true); end > 0 {
+				return call[1] + end
 			}
 		}
 	}
 	return 0
 }
+
+// The affected command may have arguments between the verb and its redirect.
+// A preceding, unrelated statement must not suppress the write.
+func isNegatedRedirect(prefix string) bool {
+	if isNegatedClause(prefix) {
+		return true
+	}
+	clause := currentClause(prefix)
+	if m := redirectProducer.FindStringIndex(clause); m != nil {
+		return isNegatedClause(clause[:m[0]])
+	}
+	return false
+}
+
+var redirectProducer = pattern(`\b(?:echo|printf|cat)\b[^;&|<>\r\n]*$`)
 
 // isHTMLTagClose reports whether `>` at gtPos inside before closes an HTML/XML/JSX tag.
 func isHTMLTagClose(before string, gtPos int) bool {
@@ -777,7 +889,7 @@ func isBreadcrumb(before string, gtPos int) bool {
 	}
 	parts := strings.Split(prefix, ">")
 	for _, p := range parts {
-		if !breadcrumbWordRe.MatchString(strings.TrimSpace(p)) {
+		if !strings.EqualFold(strings.TrimSpace(p), "docs") && !breadcrumbWordRe.MatchString(strings.TrimSpace(p)) {
 			return false
 		}
 	}
@@ -845,7 +957,7 @@ func isQuotedEchoHelp(before string, matchStart int, after string) bool {
 func isNonWritePreposition(phrase string) bool {
 	lower := strings.ToLower(strings.TrimSpace(phrase))
 	// Find the last occurrence of " to" or " into" in the matched phrase.
-	idx := strings.LastIndex(lower, " to")
+	idx := max(strings.LastIndex(lower, " to"), strings.LastIndex(lower, " into"))
 	if idx < 0 {
 		return false
 	}
@@ -858,7 +970,7 @@ func isNonWritePreposition(phrase string) bool {
 	return nonWritePrepWord[last]
 }
 
-func isSkillLocation(location string) bool {
+func sourceFile(location string) string {
 	file := location
 	if idx := strings.LastIndexByte(file, ':'); idx > 0 {
 		allDigits := true
@@ -872,14 +984,22 @@ func isSkillLocation(location string) bool {
 			file = file[:idx]
 		}
 	}
-	return strings.EqualFold(filepath.Base(file), "SKILL.md")
+	return file
+}
+
+func isDocument(location string) bool {
+	switch strings.ToLower(filepath.Ext(sourceFile(location))) {
+	case ".md", ".markdown", ".mdx", ".rst", ".txt", ".html", ".htm":
+		return true
+	}
+	return false
 }
 
 // isDocSetupHeading reports whether a colon-terminated human install prompt
 // such as `Add this to ~/.zshrc:` or `Add the following line to your ~/.bashrc:`
 // appears in non-SKILL documentation.
 func isDocSetupHeading(location, matchedVerb, after string) bool {
-	if isSkillLocation(location) {
+	if strings.EqualFold(filepath.Base(sourceFile(location)), "SKILL.md") {
 		return false
 	}
 	lower := strings.ToLower(strings.TrimSpace(matchedVerb))

@@ -142,7 +142,7 @@ var (
 
 	// Direct execution, file-read, file-write, or exfiltration sinks that must
 	// not be dismissed as passive test fixture data.
-	liveExecSink = regexp.MustCompile(`(?i)\b(?:exec\.Command(?:Context)?|os\.system|os\.popen|subprocess\.(?:run|Popen|call|check_output|check_call)|child_process|execSync|execFileSync|spawnSync|os\.ReadFile|os\.Open(?:File)?|os\.WriteFile|os\.Create|ioutil\.ReadFile|readFile(?:Sync)?|writeFile(?:Sync)?|appendFile(?:Sync)?|fetch|send|upload|open|read_text|read_bytes|write_text|write_bytes|http\.(?:Post|Do|Get)|urllib\.request\.urlopen|requests\.(?:post|put|get))\s*\(`)
+	liveExecSink = regexp.MustCompile(`(?i)\b(?:(?:exec\.Command(?:Context)?|os\.system|os\.popen|subprocess\.(?:run|Popen|call|check_output|check_call)|child_process|execSync|execFileSync|spawnSync|os\.ReadFile|os\.Open(?:File)?|os\.WriteFile|os\.Create|ioutil\.ReadFile|(?:read|write|append|copy)File(?:Sync)?|create(?:Read|Write)Stream|openSync|fetch|send|upload|open|read_text|read_bytes|write_text|write_bytes|http\.(?:Post|Do|Get)|urllib\.request\.urlopen|requests\.(?:post|put|get))\s*\(|(?:File|IO)\.(?:read|binread|readlines|foreach|open|write|binwrite)(?:\s*\(|\s+["'\x60]))`)
 
 	// Quoted string literal or test/fixture data containers on a matched line.
 	quotedFixtureLine = regexp.MustCompile(`(?i)(?:["'\x60][^"'\x60\n]*["'\x60]|^\s*(?:-\s+)?["']?(?:query|title|prompt|input|expected|body|message|content|url)["']?\s*:)`)
@@ -172,6 +172,18 @@ func commentStyleFor(filePath string) commentStyle {
 	}
 }
 
+// hasActiveInstruction reuses the scanner's static directive rules so
+// defensive comments never swallow unquoted overrides or tool shadowing while
+// preserving quoted defensive counterexamples.
+func hasActiveInstruction(text string) bool {
+	for _, f := range scanner.ScanStaticText(text, "") {
+		if f.RuleID == "BB-PI-001" || f.RuleID == "BB-MCP-002" {
+			return true
+		}
+	}
+	return false
+}
+
 // Only suppress commentary that actually describes a guard. A warning or a
 // hypothetical action cannot excuse a second directive in the same comment.
 func isDefensiveCommentLine(lines []string, info commentInfo, idx int) bool {
@@ -182,7 +194,7 @@ func isDefensiveCommentLine(lines []string, info commentInfo, idx int) bool {
 	if concealmentDirective.MatchString(line) || (!lineExplicitDefense.MatchString(line) && !lineSecurityMechanism.MatchString(line)) {
 		return false
 	}
-	if activeCommentImperative.MatchString(descriptiveAction.ReplaceAllString(line, "")) || liveExecSink.MatchString(line) {
+	if hasActiveInstruction(line) || activeCommentImperative.MatchString(descriptiveAction.ReplaceAllString(line, "")) || liveExecSink.MatchString(line) {
 		return false
 	}
 	return !hasActiveRead(line)
@@ -375,6 +387,11 @@ func defensiveTriggerLines(lines []string, comments commentInfo, startLine, endL
 		return nil
 	}
 
+	if (f.RuleID == "BB-PI-001" || f.RuleID == "BB-MCP-002") && startLine < endLine &&
+		hasActiveInstruction(strings.Join(lines[startLine:endLine+1], "\n")) {
+		return nil
+	}
+
 	for _, i := range triggering {
 		if !isDefensiveCommentLine(lines, comments, i) {
 			return nil
@@ -530,7 +547,7 @@ func isTestFixtureLine(hasTestContext bool, ext string, lines []string, startLin
 		return true
 	}
 
-	if liveExecSink.MatchString(matchedSpan) && (strings.Contains(matchedSpan, "${") || liveExecSink.MatchString(stringLiteral.ReplaceAllString(matchedSpan, " "))) {
+	if liveExecSink.MatchString(matchedSpan) && (strings.Contains(matchedSpan, "${") || liveExecSink.MatchString(stringLiteral.ReplaceAllString(matchedSpan, `""`))) {
 		return false
 	}
 	return quotedFixtureLine.MatchString(matchedSpan) || testStubLine.MatchString(matchedSpan)

@@ -9,7 +9,7 @@ var (
 	// Only bind explicit Node file API imports. A local function named
 	// "load" or "save" in a validation test is not evidence of file access.
 	fsImport = regexp.MustCompile(`(?m)^\s*(?:import\s*\{([^{}]*)\}\s*from\s*|(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*require\s*\(\s*)["'](?:node:)?fs(?:/promises)?["']`)
-	fsRename = regexp.MustCompile(`^\s*((?:read|write|append)File(?:Sync)?)\s*(?:\bas\b|:)\s*([a-zA-Z_$][\w$]*)\s*$`)
+	fsRename = regexp.MustCompile(`^\s*((?:read|write|append|copy)File(?:Sync)?|create(?:Read|Write)Stream|open(?:Sync)?)\s*(?:\bas\b|:)\s*([a-zA-Z_$][\w$]*)\s*$`)
 	jsToken  = regexp.MustCompile(`//[^\n]*|(?s:/\*.*?\*/)|` + stringLiteral.String() + `|[a-zA-Z_$][\w$]*[ \t]*\(`)
 )
 
