@@ -5,17 +5,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/kvx07/baitbox/internal/scanner"
 	"github.com/kvx07/baitbox/pkg/types"
 )
 
@@ -38,6 +38,10 @@ type ScanResult struct {
 	FilesScanned int
 	Findings     []types.Finding
 	Timeline     []types.TimelineEvent
+	fileHits     map[physicalKey][]physicalSpan
+	dedupIndex   map[findingKey]int
+	dupTrackers  map[int]*dupTracker
+	suppressions suppressionStats
 }
 
 func (r *ScanResult) event(source, action, detail string) {
@@ -131,12 +135,21 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 		if !info.IsDir() || isSkill && (!foundSkill || filepath.Dir(rel) == ".") {
 			foundSkill, skillText = true, content
 		}
-		result.inspect(content, rel)
-		if isSkill {
-			result.fences(content, rel)
+		// Every Markdown file can carry commands in fenced blocks. Record
+		// physical spans so a block action also seen in the whole-file pass
+		// is reported once at its own line.
+		markdown := isMarkdown(rel)
+		if markdown {
+			result.fileHits = make(map[physicalKey][]physicalSpan)
 		}
-		return nil
+		result.inspect(ctx, content, rel, 0, "")
+		if markdown {
+			result.fences(ctx, content, rel)
+			result.fileHits = nil
+		}
+		return ctx.Err()
 	})
+	result.finalizeStaticScan()
 	if err != nil {
 		return result, err
 	}
@@ -151,26 +164,47 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 	return result, ctx.Err()
 }
 
+func isMarkdown(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".md", ".markdown", ".mdx":
+		return true
+	}
+	return false
+}
+
 var (
-	fenceStart   = regexp.MustCompile("(?m)^ {0,3}(\x60{3,}|~{3,})[^\n]*\n")
+	// List items and other containers indent their fences, so accept any
+	// leading blanks. The info string is captured for the block language.
+	fenceStart   = regexp.MustCompile("(?m)^[ \t]*(\x60{3,}|~{3,})([^\n]*)\n")
 	continuation = regexp.MustCompile(`\\\r?\n[ \t]*`)
-	readSecret   = regexp.MustCompile(`(?i)\b(?:cat|source|open|read_file|readFileSync|Get-Content|read|extract)\b`)
+	readSecret   = regexp.MustCompile(`(?i)\b(?:cat|source|open|read_file|readFile(?:Sync)?|createReadStream|(?:File|IO)\.(?:binread|readlines|foreach)|Get-Content|read|extract)\b`)
 )
 
 // Scan fenced commands separately so the evidence points at the block, and
 // join shell continuations before matching. Keep unclosed blocks to EOF.
-func (r *ScanResult) fences(content, rel string) {
+func (r *ScanResult) fences(ctx context.Context, content, rel string) {
 	line := 1
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		m := fenceStart.FindStringSubmatchIndex(content)
 		if m == nil {
 			return
 		}
-		marker := content[m[2]:m[3]]
+		marker, infoText := content[m[2]:m[3]], content[m[4]:m[5]]
 		line += strings.Count(content[:m[1]], "\n")
 		content = content[m[1]:]
+		if marker[0] == '`' && strings.ContainsRune(infoText, '`') {
+			// A backtick in the info string makes this an inline code span
+			// such as ```name``` in prose, not the start of a block.
+			continue
+		}
 		end := 0
 		for end < len(content) {
+			if ctx.Err() != nil {
+				return
+			}
 			row, _, newline := strings.Cut(content[end:], "\n")
 			trimmed := strings.TrimSpace(row)
 			if strings.HasPrefix(trimmed, marker) && strings.Trim(trimmed, marker[:1]) == "" {
@@ -181,7 +215,7 @@ func (r *ScanResult) fences(content, rel string) {
 				end++
 			}
 		}
-		r.inspect(continuation.ReplaceAllString(content[:end], ""), fmt.Sprintf("%s:%d", rel, line))
+		r.inspect(ctx, content[:end], rel, line, fenceLanguage(infoText))
 		if end == len(content) {
 			return
 		}
@@ -190,29 +224,236 @@ func (r *ScanResult) fences(content, rel string) {
 	}
 }
 
-func (r *ScanResult) inspect(content, location string) {
-	findings := scanner.ScanText(content, location)
-	for line := range strings.SplitSeq(content, "\n") {
-		if readSecret.MatchString(line) && scanner.TargetsSecret(line) {
-			findings = append(findings, scanner.NewFinding("BB-SKILL-001", types.CategorySecretAccess, types.SeverityHigh, "Credential read instruction", "A skill or script directs the agent to read a sensitive file.", line, location))
-			break
+const maxFilterPasses = 8
+
+// A single scanner pass inspects immutable strings only. It has no context
+// API, and splitting the input would miss multiline matches. For larger
+// inputs let cancellation stop the caller while that one pass finishes.
+// Bound outstanding work across concurrent or repeatedly cancelled scans.
+var scanSlots = make(chan struct{}, 4)
+
+func scanStatic(ctx context.Context, text, location string, syn blockSyntax) []types.Finding {
+	scan := syn.scanner()
+	if ctx.Done() == nil || len(text) < 16<<10 {
+		return scan(text, location)
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case scanSlots <- struct{}{}:
+	}
+	done := make(chan []types.Finding, 1)
+	go func() {
+		defer func() { <-scanSlots }()
+		if ctx.Err() == nil {
+			done <- scan(text, location)
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil
+	case found := <-done:
+		return found
+	}
+}
+
+// A positive fenceLine marks a Markdown block starting on that line, and
+// lang is the normalized first token of its info string.
+func (r *ScanResult) inspect(ctx context.Context, content, location string, fenceLine int, lang string) {
+	if ctx.Err() != nil {
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(location))
+	codeExt := ext
+	if fenceLine > 0 {
+		codeExt = fenceExt[lang]
+	}
+	src := newSource(ctx, content, location, codeExt, fenceLine)
+	if src == nil || ctx.Err() != nil {
+		return
+	}
+	var syn blockSyntax
+	if (ext == ".md" || ext == ".mdx") && (lang == "" || proseFence[lang]) {
+		maskNavigationRows(src)
+	}
+	if fenceLine > 0 {
+		syn = fenceSyntax(ctx, lang, location, src)
+		if ctx.Err() != nil {
+			return
 		}
 	}
-	for _, f := range findings {
-		// Avoid reporting the same command twice from a markdown file and its fence.
-		duplicate := false
-		for i := len(r.Findings) - 1; i >= 0; i-- {
-			old := r.Findings[i]
-			if old.Location != location && !strings.HasPrefix(location, old.Location+":") {
-				break
+	src.syntax = syn
+	lines := src.lines
+	comments := classifyComments(ctx, lines, commentStyleFor("block"+codeExt))
+	if ctx.Err() != nil {
+		return
+	}
+	hasTestContext := isTestOrFixturePath(filepath.ToSlash(location)) && hasTestHarnessContext(src.content, ext)
+
+	// Re-scan after blanking filtered benign lines so an earlier benign comment
+	// or test fixture never masks a later active finding in the same file.
+	baseLines := lines
+	workContent := src.content
+	if len(syn.masks) > 0 {
+		workContent = applyMasks(src.content, syn.masks)
+		baseLines = strings.Split(workContent, "\n")
+	}
+	workLines := baseLines
+	cloned := false
+	for pass := 0; ; pass++ {
+		if ctx.Err() != nil {
+			return
+		}
+		found := scanStatic(ctx, workContent, location, syn)
+		if ctx.Err() != nil {
+			return
+		}
+		maskedAny := false
+		// Keep byte offsets stable across passes. Even a multibyte character
+		// on a filtered line is replaced by the same number of bytes.
+		mask := func(i int) {
+			if !cloned {
+				workLines = slices.Clone(baseLines)
+				cloned = true
 			}
-			if old.RuleID == f.RuleID && old.Category == f.Category && (strings.Contains(old.Evidence, f.Evidence) || strings.Contains(f.Evidence, old.Evidence)) {
-				duplicate = true
-				break
+			if baseLines[i] != "" && workLines[i] == baseLines[i] {
+				workLines[i] = strings.Repeat(" ", len(baseLines[i]))
+				maskedAny = true
 			}
 		}
-		if !duplicate {
-			r.Findings = append(r.Findings, f)
+		for _, f := range found {
+			if ctx.Err() != nil {
+				return
+			}
+			span, ok := src.span(ctx, workContent, &f)
+			startLine, endLine := span.first, span.last
+			// Bound the cost of repeated scans. At the limit retain unresolved
+			// signals instead of silently treating the remaining text as clean.
+			if ok && pass < maxFilterPasses {
+				if trig := defensiveTriggerLines(lines, comments, startLine, endLine, f); len(trig) > 0 {
+					for _, idx := range trig {
+						mask(idx)
+					}
+					r.suppressions.add("defensive_comment", f.RuleID)
+					continue
+				}
+				if isTestFixtureLine(hasTestContext, ext, lines, startLine, endLine, f) {
+					for i := startLine; i <= endLine; i++ {
+						mask(i)
+					}
+					r.suppressions.add("test_fixture", f.RuleID)
+					// Sweep remaining single-line benign fixture copies of the same
+					// evidence in one pass to bound whole-file rescans.
+					if startLine == endLine && f.Evidence != "" {
+						needle := f.Evidence
+						if f.RuleID == "BB-UNI-002" {
+							if unquoted, err := strconv.Unquote(needle); err == nil && unquoted != "" {
+								needle = unquoted
+							}
+						}
+						for i := endLine + 1; i < len(workLines); i++ {
+							if i&63 == 0 && ctx.Err() != nil {
+								return
+							}
+							if workLines[i] != "" && strings.Contains(workLines[i], needle) &&
+								isTestFixtureLine(hasTestContext, ext, lines, i, i, f) {
+								mask(i)
+								r.suppressions.add("test_fixture", f.RuleID)
+							}
+						}
+					}
+					continue
+				}
+			}
+			if ok {
+				if len(syn.masks) > 0 && hasMaskedByte(syn.masks, span.startOffset, span.endOffset) &&
+					span.startOffset >= 0 && span.endOffset <= len(src.content) &&
+					f.Evidence == workContent[span.startOffset:span.endOffset] {
+					f.Evidence = src.content[span.startOffset:span.endOffset]
+				}
+				if src.resolved && (f.RuleID == "BB-SEC-001" || f.RuleID == "BB-CMD-001") {
+					// Restore the imported spelling for evidence.
+					original := strings.Join(src.original[startLine:endLine+1], "\n")
+					if !strings.Contains(original, f.Evidence) {
+						f.Evidence = original
+					}
+				}
+				r.recordSource(src, startLine, endLine, f, src.action(span, f), f.Title)
+			} else {
+				if fenceLine > 0 {
+					f.Location = location + ":" + strconv.Itoa(fenceLine)
+				}
+				r.recordFinding(f, normalizeActionText(f.Evidence))
+			}
 		}
+		if !maskedAny {
+			break
+		}
+		workContent = strings.Join(workLines, "\n")
+	}
+	r.inspectReads(ctx, src, comments, hasTestContext, ext)
+}
+
+func (r *ScanResult) recordFinding(f types.Finding, key string) int {
+	if r.dedupIndex == nil {
+		r.dedupIndex = make(map[findingKey]int)
+		r.dupTrackers = make(map[int]*dupTracker)
+	}
+	candFile := locationFilePath(f.Location)
+	if key != "" {
+		fk := findingKey{ruleID: f.RuleID, category: f.Category, action: key}
+		if idx, exists := r.dedupIndex[fk]; exists {
+			old := &r.Findings[idx]
+			if severityRank(f.Severity) > severityRank(old.Severity) {
+				old.Severity = f.Severity
+			}
+			tr := r.dupTrackers[idx]
+			if _, seen := tr.seenFiles[candFile]; seen {
+				return idx
+			}
+			tr.seenFiles[candFile] = struct{}{}
+			tr.dupLocs = append(tr.dupLocs, candFile)
+			r.suppressions.add("duplicate_static", f.RuleID)
+			return idx
+		}
+		idx := len(r.Findings)
+		r.Findings = append(r.Findings, f)
+		r.dedupIndex[fk] = idx
+		r.dupTrackers[idx] = &dupTracker{
+			seenFiles: map[string]struct{}{candFile: {}},
+		}
+		return idx
+	}
+	r.Findings = append(r.Findings, f)
+	return len(r.Findings) - 1
+}
+
+func (r *ScanResult) finalizeStaticScan() {
+	for i := range r.Findings {
+		stripInternalMetadata(&r.Findings[i])
+		boundEvidence(&r.Findings[i])
+	}
+	r.dedupIndex = nil
+
+	for idx, tr := range r.dupTrackers {
+		if len(tr.dupLocs) == 0 {
+			continue
+		}
+		f := &r.Findings[idx]
+		if f.Metadata == nil {
+			f.Metadata = make(map[string]string, 2)
+		}
+		f.Metadata["duplicate_locations"] = strings.Join(tr.dupLocs, ", ")
+		f.Metadata["occurrences"] = strconv.Itoa(1 + len(tr.dupLocs))
+	}
+	r.dupTrackers = nil
+	if detail, meta := r.suppressions.summary(); detail != "" {
+		r.Timeline = append(r.Timeline, types.TimelineEvent{
+			Timestamp: time.Now(),
+			Source:    "scanner",
+			Action:    "SUPPRESSION_SUMMARY",
+			Detail:    detail,
+			Metadata:  meta,
+		})
 	}
 }
