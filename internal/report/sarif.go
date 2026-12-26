@@ -52,12 +52,13 @@ type sarifRuleConfiguration struct {
 }
 
 type sarifResult struct {
-	RuleID     string          `json:"ruleId"`
-	RuleIndex  int             `json:"ruleIndex"`
-	Level      string          `json:"level"`
-	Message    sarifMessage    `json:"message"`
-	Locations  []sarifLocation `json:"locations,omitempty"`
-	Properties map[string]any  `json:"properties,omitempty"`
+	BaselineState string          `json:"baselineState,omitempty"`
+	RuleID        string          `json:"ruleId"`
+	RuleIndex     int             `json:"ruleIndex"`
+	Level         string          `json:"level"`
+	Message       sarifMessage    `json:"message"`
+	Locations     []sarifLocation `json:"locations,omitempty"`
+	Properties    map[string]any  `json:"properties,omitempty"`
 }
 
 type sarifMessage struct {
@@ -192,13 +193,17 @@ func renderSARIF(w io.Writer, r *types.Report) error {
 		}
 
 		res := sarifResult{
-			RuleID:    ruleID,
-			RuleIndex: idx,
-			Level:     level,
-			Message:   sarifMessage{Text: msg},
+			BaselineState: f.BaselineState,
+			RuleID:        ruleID,
+			RuleIndex:     idx,
+			Level:         level,
+			Message:       sarifMessage{Text: msg},
 			Properties: map[string]any{
 				"severity": string(f.Severity),
 			},
+		}
+		if f.Explanation != nil {
+			res.Properties["explanation"] = f.Explanation
 		}
 		if f.ID != "" {
 			res.Properties["findingId"] = f.ID
@@ -250,6 +255,12 @@ func renderSARIF(w io.Writer, r *types.Report) error {
 		},
 	}
 
+	if r.Comparison != nil {
+		run.Properties["comparison"] = r.Comparison
+	}
+	if r.Assessment != nil {
+		run.Properties["assessment"] = r.Assessment
+	}
 	if r.Coverage != nil {
 		run.Properties["coverage"] = r.Coverage
 	}

@@ -177,6 +177,12 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 	}
 	verdictLine := fmt.Sprintf("  VERDICT  %s %d/100  %s", riskBar(score), score, verdict)
 	sb.WriteString(s.paint(verdictStyle(r.Verdict), verdictLine) + "\n")
+	if a := r.Assessment; a != nil {
+		fmt.Fprintf(&sb, "  Why: %s\n  Evidence: %d observed, %d simulated, %d heuristic. Strongest per rule: %d/100.\n", a.Reason, a.Observed, a.Simulated, a.Heuristic, a.DistinctRuleScore)
+	}
+	if c := r.Comparison; c != nil {
+		fmt.Fprintf(&sb, "  Baseline: %d new, %d unchanged, %d absent\n", c.New, c.Unchanged, c.Absent)
+	}
 	if r.Summary != "" {
 		sb.WriteString(fmt.Sprintf("  Summary: %s\n", r.Summary))
 	}
@@ -223,6 +229,12 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 			}
 			fmt.Fprintf(&sb, "    Description: %s\n", desc)
 			fmt.Fprintf(&sb, "    Evidence: %s\n", f.Evidence)
+			if f.BaselineState != "" {
+				fmt.Fprintf(&sb, "    Baseline: %s\n", f.BaselineState)
+			}
+			if e := f.Explanation; e != nil {
+				fmt.Fprintf(&sb, "    Basis: %s (+%d points before cap)\n    Review: %s\n", e.Basis, e.Points, e.Guidance)
+			}
 
 			if opts.Verbose {
 				if f.ID != "" {

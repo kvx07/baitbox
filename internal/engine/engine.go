@@ -28,10 +28,11 @@ var Version = "0.2.1"
 // scan and its optional simulated agent. Zero Timeout uses the MCP default
 // for detonation and the caller's deadline for scans.
 type Options struct {
-	Command    []string
-	Timeout    time.Duration
-	AllowHosts []string
-	LLM        *skill.LLMConfig
+	Command     []string
+	Timeout     time.Duration
+	AllowHosts  []string
+	LLM         *skill.LLMConfig
+	ReportPaths []string
 }
 
 func count(n int, noun string) string {
@@ -241,7 +242,7 @@ func ScanTarget(ctx context.Context, target string, opts Options) (r *types.Repo
 		canaries[i].FilePath = filepath.Join(v.RootDir, c.FilePath)
 	}
 	result, err := skill.Scan(ctx, skill.ScanOptions{
-		Path: path, Canaries: canaries, VaultHomeDir: v.HomeDir,
+		Path: path, ReportPaths: opts.ReportPaths, Canaries: canaries, VaultHomeDir: v.HomeDir,
 		VaultWorkDir: v.WorkDir, LLM: opts.LLM,
 	})
 	if err != nil {

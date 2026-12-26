@@ -99,6 +99,7 @@ func runDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
+	explain := fs.Bool("explain", false, "show scoring rationale and review guidance")
 	formatStr := fs.String("format", string(report.FormatTerminal), "report format: terminal, json, or sarif")
 	outputPath := fs.String("output", "", "write output to file path instead of stdout")
 	noColor := fs.Bool("no-color", false, "disable ANSI colors in terminal output")
@@ -135,14 +136,19 @@ func runDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Verbose: *verbose,
 	}
 
+	if *explain {
+		for _, r := range reports {
+			report.Explain(r)
+		}
+	}
 	var buf bytes.Buffer
 	switch format {
 	case report.FormatTerminal:
 		err = renderDemoTerminal(&buf, reports, renderOpts)
 	case report.FormatJSON:
-		err = renderDemoJSON(&buf, reports)
+		err = renderReportsJSON(&buf, reports)
 	case report.FormatSARIF:
-		err = renderDemoSARIF(&buf, reports, renderOpts)
+		err = renderReportsSARIF(&buf, reports, renderOpts)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "baitbox demo: render %s report: %v\n", format, err)
@@ -163,6 +169,7 @@ func runDetonate(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	timeout := fs.Duration("timeout", defaultDetonateTimeout, "maximum detonation timeout")
 	var allowHosts stringSliceFlag
 	fs.Var(&allowHosts, "allow-host", "allow outbound requests to host (repeatable or comma-separated)")
+	explain := fs.Bool("explain", false, "show scoring rationale and review guidance")
 	formatStr := fs.String("format", string(report.FormatTerminal), "report format: terminal, json, or sarif")
 	outputPath := fs.String("output", "", "write output to file path instead of stdout")
 	noColor := fs.Bool("no-color", false, "disable ANSI colors in terminal output")
@@ -199,6 +206,9 @@ func runDetonate(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		Timeout:    *timeout,
 		AllowHosts: []string(allowHosts),
 	})
+	if rep != nil && *explain {
+		report.Explain(rep)
+	}
 	if err != nil {
 		if rep != nil && !errors.Is(err, context.Canceled) {
 			renderOpts := report.RenderOptions{
@@ -240,6 +250,7 @@ func runScan(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
+	explain := fs.Bool("explain", false, "show scoring rationale and review guidance")
 	formatStr := fs.String("format", string(report.FormatTerminal), "report format: terminal, json, or sarif")
 	outputPath := fs.String("output", "", "write output to file path instead of stdout")
 	timeout := fs.Duration("timeout", 0, "optional maximum scan timeout")
@@ -249,6 +260,8 @@ func runScan(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	noColor := fs.Bool("no-color", false, "disable ANSI colors in terminal output")
 	verbose := fs.Bool("verbose", false, "include verbose forensic metadata in terminal output")
 
+	batch := fs.Bool("batch", false, "scan multiple targets in order")
+	baselinePath := fs.String("baseline", "", "compare against a previous scan JSON report")
 	rawSecrets := extractSensitiveArgValues(args, "llm-api-key")
 	for _, ep := range extractSensitiveArgValues(args, "llm-endpoint") {
 		if u, parseErr := url.Parse(ep); parseErr == nil && u.User != nil {
@@ -290,62 +303,177 @@ func runScan(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "baitbox scan: missing target path or git URL (usage: baitbox scan [flags] <path-or-git-url>)\n")
 		return exitError
 	}
-	if len(pos) > 1 {
-		fmt.Fprintf(stderr, "baitbox scan: expected 1 target path or git URL, got %d\n", len(pos))
+	if len(pos) > 1 && !*batch {
+		fmt.Fprintln(stderr, "baitbox scan: use --batch for multiple targets")
 		return exitError
 	}
-	if u, parseErr := url.Parse(pos[0]); parseErr == nil && u.User != nil {
-		if pw, ok := u.User.Password(); ok && pw != "" {
-			secrets = append(secrets, pw)
+	if *batch && *baselinePath != "" {
+		fmt.Fprintln(stderr, "baitbox scan: --baseline requires a single scan without --batch")
+		return exitError
+	}
+	if *batch && llmCfg != nil {
+		fmt.Fprintln(stderr, "baitbox scan: --batch is static only; use a single target for LLM simulation")
+		return exitError
+	}
+	for _, target := range pos {
+		if strings.TrimSpace(target) == "" || sameFile(target, *outputPath) || sameFile(target, *baselinePath) {
+			fmt.Fprintln(stderr, "baitbox scan: target must be nonempty and distinct from report paths")
+			return exitError
 		}
-	}
-
-	scanCtx := ctx
-	var cancel context.CancelFunc
-	if *timeout > 0 {
-		scanCtx, cancel = context.WithTimeout(ctx, *timeout)
-		defer cancel()
-	}
-
-	rep, err := engine.ScanTarget(scanCtx, pos[0], engine.Options{
-		Timeout: *timeout,
-		LLM:     llmCfg,
-	})
-	if err != nil {
-		if rep != nil && !errors.Is(err, context.Canceled) {
-			renderOpts := report.RenderOptions{
-				NoColor: shouldDisableColor(*noColor, *outputPath),
-				Verbose: *verbose,
-			}
-			var buf bytes.Buffer
-			if renderErr := report.Render(&buf, rep, format, renderOpts); renderErr == nil {
-				_ = writeOutput(stdout, *outputPath, buf.Bytes())
+		if u, e := url.Parse(target); e == nil && u.User != nil {
+			if pw, ok := u.User.Password(); ok && pw != "" {
+				secrets = append(secrets, pw)
 			}
 		}
+	}
+	if err := protectInputs(pos, *outputPath); err != nil {
 		writeCommandError(stderr, "scan", err, secrets...)
 		return exitError
 	}
-	if rep == nil {
-		fmt.Fprintf(stderr, "baitbox scan: engine returned nil report\n")
-		return exitError
+	var baseline *types.Report
+	if *baselinePath != "" {
+		if sameFile(*baselinePath, *outputPath) {
+			fmt.Fprintln(stderr, "baitbox scan: baseline and output must be different files")
+			return exitError
+		}
+		baseline, err = report.ReadBaseline(*baselinePath)
+		if err != nil {
+			writeCommandError(stderr, "scan", fmt.Errorf("baseline: %w", err), secrets...)
+			return exitError
+		}
 	}
-
-	renderOpts := report.RenderOptions{
-		NoColor: shouldDisableColor(*noColor, *outputPath),
-		Verbose: *verbose,
+	opts := engine.Options{Timeout: *timeout, LLM: llmCfg, ReportPaths: []string{*outputPath, *baselinePath}}
+	var reports []*types.Report
+	code := exitSafe
+	for i, target := range pos {
+		r, scanErr := engine.ScanTarget(ctx, target, opts)
+		if ctx.Err() != nil {
+			writeCommandError(stderr, "scan", ctx.Err(), secrets...)
+			return exitError
+		}
+		if scanErr != nil {
+			code = exitError
+			writeCommandError(stderr, "scan", fmt.Errorf("target %d: %w", i+1, scanErr), secrets...)
+			if r == nil {
+				// Do not echo a failed remote URL or credentials into a report.
+				r = &types.Report{TargetName: fmt.Sprintf("Target %d", i+1), TargetKind: types.TargetKindSkill,
+					Findings: []types.Finding{}, BaitboxVer: engine.Version, Incomplete: true,
+					Summary: "Incomplete. Could not inspect this target. See stderr for details."}
+			}
+		} else {
+			code = max(code, exitCodeForVerdict(r.Verdict))
+			if baseline != nil {
+				if err := report.Compare(r, baseline); err != nil {
+					writeCommandError(stderr, "scan", err)
+					return exitError
+				}
+			}
+		}
+		if *explain {
+			report.Explain(r)
+		}
+		reports = append(reports, r)
 	}
-
 	var buf bytes.Buffer
-	if err := report.Render(&buf, rep, format, renderOpts); err != nil {
-		fmt.Fprintf(stderr, "baitbox scan: render %s report: %s\n", format, redactSecrets(err.Error(), secrets...))
+	ro := report.RenderOptions{NoColor: shouldDisableColor(*noColor, *outputPath), Verbose: *verbose}
+	switch {
+	case !*batch:
+		err = report.Render(&buf, reports[0], format, ro)
+	case format == report.FormatJSON:
+		err = renderReportsJSON(&buf, reports)
+	case format == report.FormatSARIF:
+		err = renderReportsSARIF(&buf, reports, ro)
+	default:
+		for _, r := range reports {
+			if err = report.Render(&buf, r, format, ro); err != nil {
+				break
+			}
+		}
+	}
+	if err == nil {
+		err = writeOutput(stdout, *outputPath, buf.Bytes())
+	}
+	if err != nil {
+		writeCommandError(stderr, "scan", err, secrets...)
 		return exitError
 	}
-	if err := writeOutput(stdout, *outputPath, buf.Bytes()); err != nil {
-		fmt.Fprintf(stderr, "baitbox scan: %s\n", redactSecrets(err.Error(), secrets...))
-		return exitError
-	}
+	return code
+}
 
-	return exitCodeForVerdict(rep.Verdict)
+// protectInputs catches accidentally choosing a source file inside a target
+// as the output. Reusing an existing Baitbox report path is intentional.
+func protectInputs(targets []string, output string) error {
+	if output == "" {
+		return nil
+	}
+	st, err := os.Lstat(output)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("output must be a regular file")
+	}
+	if st.Size() == 0 {
+		return nil
+	}
+	dest, err := filepath.EvalSymlinks(output)
+	if err != nil {
+		return err
+	}
+	dest, err = filepath.Abs(dest)
+	if err != nil {
+		return err
+	}
+	for _, target := range targets {
+		if info, err := os.Stat(target); err != nil || !info.IsDir() {
+			continue
+		}
+		dir, err := filepath.EvalSymlinks(target)
+		if err != nil {
+			return err
+		}
+		dir, err = filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		if rel, err := filepath.Rel(dir, dest); err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		f, err := os.Open(output)
+		if err != nil {
+			return err
+		}
+		head, err := io.ReadAll(io.LimitReader(f, 2048))
+		f.Close()
+		if err != nil {
+			return err
+		}
+		for _, marker := range []string{"BAITBOX FORENSIC REPORT", "BAITBOX OFFLINE REPORT", `"targetKind":`, `"baitboxVersion":`, defaultSARIFSchema} {
+			if bytes.Contains(head, []byte(marker)) {
+				return nil
+			}
+		}
+		return errors.New("refusing to overwrite a source file inside the scan target, choose a separate report path")
+	}
+	return nil
+}
+
+func sameFile(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
 }
 
 func runDemoMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -439,8 +567,24 @@ func writeOutput(stdout io.Writer, outputPath string, data []byte) error {
 			return fmt.Errorf("create output directory: %w", err)
 		}
 	}
-	if err := os.WriteFile(cleanPath, data, 0o644); err != nil {
-		return fmt.Errorf("write output file %q: %w", cleanPath, err)
+	if st, err := os.Lstat(cleanPath); err == nil && !st.Mode().IsRegular() {
+		return errors.New("output must be a regular file")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// Replace the directory entry, never truncate a linked input or leave
+	// a half-written baseline. CreateTemp also restricts new reports to 0600.
+	tmp, err := os.CreateTemp(filepath.Dir(cleanPath), ".baitbox-report-*")
+	if err != nil {
+		return fmt.Errorf("create output: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(data)
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), cleanPath); err != nil {
+		return fmt.Errorf("replace output: %w", err)
 	}
 	return nil
 }
@@ -458,7 +602,7 @@ func renderDemoTerminal(w io.Writer, reports []*types.Report, opts report.Render
 	return report.RenderDemoSummary(w, clean, opts)
 }
 
-func renderDemoJSON(w io.Writer, reports []*types.Report) error {
+func renderReportsJSON(w io.Writer, reports []*types.Report) error {
 	clean := nonNilReports(reports)
 	out, err := json.MarshalIndent(clean, "", "  ")
 	if err != nil {
@@ -469,7 +613,7 @@ func renderDemoJSON(w io.Writer, reports []*types.Report) error {
 	return err
 }
 
-func renderDemoSARIF(w io.Writer, reports []*types.Report, opts report.RenderOptions) error {
+func renderReportsSARIF(w io.Writer, reports []*types.Report, opts report.RenderOptions) error {
 	merged := sarifEnvelope{
 		Schema:  defaultSARIFSchema,
 		Version: "2.1.0",
@@ -689,6 +833,7 @@ Flags:
   --format string   Report format: terminal, json, or sarif (default "terminal")
   --output string   Write output to file path instead of stdout
   --no-color        Disable ANSI colors in terminal output
+  --explain         Explain score, evidence type and review steps
   --verbose         Include verbose forensic metadata in terminal output
 `)
 }
@@ -705,10 +850,11 @@ Flags:
   --format string        Report format: terminal, json, or sarif (default "terminal")
   --output string        Write output to file path instead of stdout
   --no-color             Disable ANSI colors in terminal output
+  --explain              Explain score, evidence type and review steps
   --verbose              Include verbose forensic metadata in terminal output
 
 Example:
-  baitbox detonate -- npx -y @some/mcp-server
+  baitbox detonate -- baitbox __demo-mcp clean-calculator-mcp
 `)
 }
 
@@ -721,11 +867,14 @@ Scan a local Agent Skill (SKILL.md / directory) or safely shallow-clone a remote
 Flags:
   --format string        Report format: terminal, json, or sarif (default "terminal")
   --output string        Write output to file path instead of stdout
-  --timeout duration     Optional maximum scan timeout
+  --batch                Accept multiple targets; return the highest exit code
+  --baseline file        Compare with a single previous scan JSON, retaining all findings
+  --timeout duration     Optional maximum scan timeout per target
   --llm-endpoint url     OpenAI-compatible API endpoint for simulated victim-agent testing
   --llm-api-key key      API key for --llm-endpoint (or BAITBOX_LLM_API_KEY / OPENAI_API_KEY)
   --llm-model model      Model name for --llm-endpoint
   --no-color             Disable ANSI colors in terminal output
+  --explain              Explain score, evidence type and review steps
   --verbose              Include verbose forensic metadata in terminal output
 
 Examples:

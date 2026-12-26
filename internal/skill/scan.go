@@ -26,6 +26,7 @@ type LLMConfig struct {
 }
 
 type ScanOptions struct {
+	ReportPaths  []string // local baseline and output artifacts; never scan reports as input
 	Path         string
 	Canaries     []types.CanarySecret
 	VaultHomeDir string
@@ -117,6 +118,27 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 	}
 	defer root.Close()
 	result := &ScanResult{TargetName: info.Name()}
+	// Compare paths, not inodes. A hard link elsewhere in the tree is
+	// still an independent input even if a report points at the same data.
+	reports := make(map[string]bool)
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range opts.ReportPaths {
+		if name == "" {
+			continue
+		}
+		abs, e := filepath.Abs(name)
+		if e != nil {
+			continue
+		}
+		if actual, e := filepath.EvalSymlinks(abs); e == nil {
+			if rel, e := filepath.Rel(realBase, actual); e == nil && filepath.IsLocal(rel) {
+				reports[filepath.Join(base, rel)] = true
+			}
+		}
+	}
 	var skillText string
 	var foundSkill bool
 	err = filepath.WalkDir(target, func(path string, entry fs.DirEntry, err error) error {
@@ -147,6 +169,10 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 		}
 		if !stat.Mode().IsRegular() {
 			result.skip("non_regular")
+			return nil
+		}
+		if reports[path] {
+			result.skip("report_artifact")
 			return nil
 		}
 		if stat.Size() > maxFileSize {
