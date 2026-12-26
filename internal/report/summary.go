@@ -34,16 +34,16 @@ func RenderDemoSummary(w io.Writer, reports []*types.Report, opts RenderOptions)
 		if r == nil {
 			continue
 		}
-		name := r.TargetName
+		name := TerminalText(r.TargetName)
 		if name == "" {
 			name = "(unnamed target)"
 		}
-		kind := string(r.TargetKind)
+		kind := TerminalText(string(r.TargetKind))
 		if kind == "" {
 			kind = "-"
 		}
 		verdict := r.Verdict
-		verdictStr := string(verdict)
+		verdictStr := TerminalText(string(verdict))
 		if verdictStr == "" {
 			verdictStr = "UNKNOWN"
 		}

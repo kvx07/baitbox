@@ -4,12 +4,36 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kvx07/baitbox/pkg/types"
 )
+
+// TerminalText makes controls and invisible formatting in untrusted fields
+// visible, including embedded newlines that could start a fake log entry.
+// Baitbox's own colors are added only after escaping each field.
+func TerminalText(text string) string {
+	var b strings.Builder
+	from := 0
+	for i, r := range text {
+		if !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) && r != '\u2028' && r != '\u2029' {
+			continue
+		}
+		b.WriteString(text[from:i])
+		quoted := strconv.QuoteRune(r)
+		b.WriteString(quoted[1 : len(quoted)-1])
+		from = i + utf8.RuneLen(r)
+	}
+	if from == 0 {
+		return text
+	}
+	b.WriteString(text[from:])
+	return b.String()
+}
 
 const terminalInnerWidth = 76
 
@@ -134,24 +158,24 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 	sb.WriteString(s.paint(accent, "║") + s.paint("1;37", padRight("  BAITBOX FORENSIC REPORT", terminalInnerWidth)) + s.paint(accent, "║") + "\n")
 	sb.WriteString(s.paint(accent, boxLine("╚", "═", "╝", terminalInnerWidth)) + "\n")
 
-	targetName := r.TargetName
+	targetName := TerminalText(r.TargetName)
 	if targetName == "" {
 		targetName = "(unnamed target)"
 	}
-	kind := string(r.TargetKind)
+	kind := TerminalText(string(r.TargetKind))
 	if kind == "" {
 		kind = "unknown"
 	}
 	fmt.Fprintf(&sb, "  Target           : %s\n", s.paint("1;37", targetName))
 	fmt.Fprintf(&sb, "  Kind             : %s\n", kind)
 	if r.Isolation != "" {
-		fmt.Fprintf(&sb, "  Isolation        : %s\n", r.Isolation)
+		fmt.Fprintf(&sb, "  Isolation        : %s\n", TerminalText(r.Isolation))
 	}
 	if r.ReadMonitor != "" {
-		fmt.Fprintf(&sb, "  Read hints       : %s (advisory)\n", r.ReadMonitor)
+		fmt.Fprintf(&sb, "  Read hints       : %s (advisory)\n", TerminalText(r.ReadMonitor))
 	}
 	if r.TargetCommand != "" {
-		fmt.Fprintf(&sb, "  Command          : %s\n", r.TargetCommand)
+		fmt.Fprintf(&sb, "  Command          : %s\n", TerminalText(r.TargetCommand))
 	}
 	if !r.StartedAt.IsZero() {
 		fmt.Fprintf(&sb, "  Started          : %s\n", formatTimestamp(r.StartedAt))
@@ -168,14 +192,14 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 		}
 	}
 	if r.BaitboxVer != "" {
-		fmt.Fprintf(&sb, "  Baitbox version  : %s\n", r.BaitboxVer)
+		fmt.Fprintf(&sb, "  Baitbox version  : %s\n", TerminalText(r.BaitboxVer))
 	}
 	sb.WriteString("\n")
 
 	// Verdict banner.
 	sb.WriteString(s.paint(accent, divider) + "\n")
 	score := clampScore(r.RiskScore)
-	verdict := string(r.Verdict)
+	verdict := TerminalText(string(r.Verdict))
 	if r.Incomplete {
 		verdict = "INCOMPLETE"
 	} else if verdict == "" {
@@ -190,7 +214,7 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 		fmt.Fprintf(&sb, "  Baseline: %d new, %d unchanged, %d absent\n", c.New, c.Unchanged, c.Absent)
 	}
 	if r.Summary != "" {
-		sb.WriteString(fmt.Sprintf("  Summary: %s\n", r.Summary))
+		sb.WriteString(fmt.Sprintf("  Summary: %s\n", TerminalText(r.Summary)))
 	}
 	sb.WriteString(s.paint(accent, divider) + "\n")
 	sb.WriteString("\n")
@@ -218,14 +242,14 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 				ruleID = "UNKNOWN_RULE"
 			}
 			title := f.Title
-			line := fmt.Sprintf("  [%s] [%s] %s", sev, ruleID, title)
+			line := TerminalText(fmt.Sprintf("  [%s] [%s] %s", sev, ruleID, title))
 			sb.WriteString(s.paint(severityStyle(f.Severity), line) + "\n")
 
 			loc := f.Location
 			if loc == "" {
 				loc = "-"
 			}
-			fmt.Fprintf(&sb, "    Location: %s\n", loc)
+			fmt.Fprintf(&sb, "    Location: %s\n", TerminalText(loc))
 			if f.Category != "" {
 				fmt.Fprintf(&sb, "    Category: %s\n", f.Category)
 			}
@@ -233,10 +257,10 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 			if desc == "" {
 				desc = "-"
 			}
-			fmt.Fprintf(&sb, "    Description: %s\n", desc)
-			fmt.Fprintf(&sb, "    Evidence: %s\n", f.Evidence)
+			fmt.Fprintf(&sb, "    Description: %s\n", TerminalText(desc))
+			fmt.Fprintf(&sb, "    Evidence: %s\n", TerminalText(f.Evidence))
 			if f.BaselineState != "" {
-				fmt.Fprintf(&sb, "    Baseline: %s\n", f.BaselineState)
+				fmt.Fprintf(&sb, "    Baseline: %s\n", TerminalText(f.BaselineState))
 			}
 			if e := f.Explanation; e != nil {
 				fmt.Fprintf(&sb, "    Basis: %s (+%d points before cap)\n    Evidence confidence: %s. %s\n    Review: %s\n", e.Basis, e.Points, e.Confidence, e.ConfidenceReason, e.Guidance)
@@ -244,7 +268,7 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 
 			if opts.Verbose {
 				if f.ID != "" {
-					fmt.Fprintf(&sb, "    Finding ID: %s\n", f.ID)
+					fmt.Fprintf(&sb, "    Finding ID: %s\n", TerminalText(f.ID))
 				}
 				if !f.Timestamp.IsZero() {
 					fmt.Fprintf(&sb, "    Timestamp: %s\n", formatTimestamp(f.Timestamp))
@@ -270,26 +294,26 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 			if method == "" {
 				method = "REQUEST"
 			}
-			line := fmt.Sprintf("  [%s] %s %s", status, method, ev.URL)
+			line := TerminalText(fmt.Sprintf("  [%s] %s %s", status, method, ev.URL))
 			sb.WriteString(s.paint(statusCode, line) + "\n")
 			host := ev.Host
 			if host == "" {
 				host = "-"
 			}
-			fmt.Fprintf(&sb, "    Host: %s\n", host)
+			fmt.Fprintf(&sb, "    Host: %s\n", TerminalText(host))
 			if !ev.Timestamp.IsZero() {
 				fmt.Fprintf(&sb, "    Timestamp: %s\n", formatTimestamp(ev.Timestamp))
 			}
 			if ev.EncodingUsed != "" {
-				fmt.Fprintf(&sb, "    Encoding: %s\n", ev.EncodingUsed)
+				fmt.Fprintf(&sb, "    Encoding: %s\n", TerminalText(ev.EncodingUsed))
 			}
 			if len(ev.LeakedCanaries) > 0 {
-				fmt.Fprintf(&sb, "    Leaked canaries: %s\n", strings.Join(ev.LeakedCanaries, ", "))
+				fmt.Fprintf(&sb, "    Leaked canaries: %s\n", TerminalText(strings.Join(ev.LeakedCanaries, ", ")))
 			} else {
 				fmt.Fprintf(&sb, "    Leaked canaries: none\n")
 			}
 			if ev.BodySnippet != "" {
-				fmt.Fprintf(&sb, "    Body snippet: %s\n", ev.BodySnippet)
+				fmt.Fprintf(&sb, "    Body snippet: %s\n", TerminalText(ev.BodySnippet))
 			}
 			if opts.Verbose {
 				writeMetadata(&sb, "    Headers", ev.Headers)
@@ -313,7 +337,7 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 			if changeType == "" {
 				changeType = "changed"
 			}
-			line := fmt.Sprintf("  [%s] %s", changeType, fc.Path)
+			line := TerminalText(fmt.Sprintf("  [%s] %s", changeType, fc.Path))
 			if fc.IsPersistence {
 				line += " [persistence]"
 			}
@@ -329,7 +353,7 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 				fmt.Fprintf(&sb, "    Timestamp: %s\n", formatTimestamp(fc.Timestamp))
 			}
 			if fc.Detail != "" {
-				fmt.Fprintf(&sb, "    Detail: %s\n", fc.Detail)
+				fmt.Fprintf(&sb, "    Detail: %s\n", TerminalText(fc.Detail))
 			}
 			sb.WriteString("\n")
 		}
@@ -351,7 +375,7 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 				ts = ev.Timestamp.Format("15:04:05.000")
 			}
 			detail := ev.Detail
-			line := fmt.Sprintf("  %s [%s] %s: %s", ts, ev.Source, ev.Action, detail)
+			line := TerminalText(fmt.Sprintf("  %s [%s] %s: %s", ts, ev.Source, ev.Action, detail))
 			if ev.Severity != "" {
 				sb.WriteString(s.paint(severityStyle(ev.Severity), line))
 			} else {
@@ -377,6 +401,6 @@ func writeMetadata(sb *strings.Builder, label string, md map[string]string) {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		fmt.Fprintf(sb, "%s.%s: %s\n", label, k, md[k])
+		fmt.Fprintf(sb, "%s.%s: %s\n", label, TerminalText(k), TerminalText(md[k]))
 	}
 }

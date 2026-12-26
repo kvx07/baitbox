@@ -16,6 +16,7 @@ import (
 	"github.com/kvx07/baitbox/internal/isolation"
 	"github.com/kvx07/baitbox/internal/mcp"
 	"github.com/kvx07/baitbox/internal/proxy"
+	"github.com/kvx07/baitbox/internal/redact"
 	"github.com/kvx07/baitbox/internal/remote"
 	"github.com/kvx07/baitbox/internal/skill"
 	"github.com/kvx07/baitbox/internal/vault"
@@ -124,7 +125,7 @@ func DetonateMCP(ctx context.Context, opts Options) (r *types.Report, err error)
 	}
 	defer cleanup(&err, "MCP vault", v.Cleanup)
 	r = newReport(start, types.TargetKindMCP, filepath.Base(command[0]), v)
-	r.TargetCommand = strings.Join(opts.Command, " ")
+	r.TargetCommand = redact.Command(opts.Command)
 	r.Isolation = opts.Isolation
 	if opts.WatchReads {
 		r.ReadMonitor = "canary_atime"

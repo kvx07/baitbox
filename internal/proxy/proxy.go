@@ -5,6 +5,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -15,13 +16,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kvx07/baitbox/internal/redact"
 	"github.com/kvx07/baitbox/internal/vault"
 	"github.com/kvx07/baitbox/pkg/types"
 )
 
-const maxBody = 2 << 20
+const (
+	maxBody       = 2 << 20
+	maxRequests   = 32
+	maxEvents     = 1024
+	maxEventBytes = 8 << 20
+)
 
 type InterceptProxy struct {
+	active   chan struct{}
+	retained int
+	dropped  int
 	v        *vault.Vault
 	listener net.Listener
 	server   *http.Server
@@ -43,7 +53,8 @@ func New(v *vault.Vault, allowHosts []string) (*InterceptProxy, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &InterceptProxy{
-		v: v, listener: l, ctx: ctx, cancel: cancel, allowed: map[string]bool{},
+		active: make(chan struct{}, maxRequests),
+		v:      v, listener: l, ctx: ctx, cancel: cancel, allowed: map[string]bool{},
 		client: &http.Transport{
 			DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 			ResponseHeaderTimeout: 10 * time.Second,
@@ -84,6 +95,11 @@ func (p *InterceptProxy) Stop(ctx context.Context) error {
 	err := p.server.Shutdown(ctx)
 	p.listener.Close() // Also release the port if Serve never started.
 	p.client.CloseIdleConnections()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.dropped > 0 {
+		err = errors.Join(err, fmt.Errorf("proxy capacity exceeded, %d events omitted", p.dropped))
+	}
 	return err
 }
 
@@ -111,6 +127,16 @@ func (p *InterceptProxy) Timeline() []types.TimelineEvent {
 }
 
 func (p *InterceptProxy) handle(w http.ResponseWriter, r *http.Request) {
+	select {
+	case p.active <- struct{}{}:
+		defer func() { <-p.active }()
+	default:
+		p.mu.Lock()
+		p.dropped++
+		p.mu.Unlock()
+		http.Error(w, "Proxy concurrency limit exceeded", http.StatusServiceUnavailable)
+		return
+	}
 	connect := r.Method == http.MethodConnect
 	host := r.URL.Host
 	if host == "" {
@@ -132,8 +158,7 @@ func (p *InterceptProxy) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	e := types.NetworkEvent{
 		Method: r.Method, URL: r.URL.String(), Host: host, Headers: make(map[string]string),
-		Blocked:     !allowed || tooLarge || readErr != nil,
-		BodySnippet: string(body[:min(512, len(body))]),
+		Blocked: !allowed || tooLarge || readErr != nil,
 	}
 	if connect {
 		e.URL = host
@@ -148,7 +173,18 @@ func (p *InterceptProxy) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Write(body)
 	p.inspect(&e, data.String(), host)
-	p.record(e)
+	// Detection uses the complete inspected bytes. Store only the event
+	// summary. Never rewrite headers or content sent to an allowed peer.
+	if len(body) > 0 {
+		e.BodySnippet = fmt.Sprintf("[redacted, %d bytes inspected]", len(body))
+	}
+	if !connect {
+		e.URL = redact.URL(e.URL)
+	}
+	if !p.record(e) {
+		http.Error(w, "Proxy event limit exceeded", http.StatusServiceUnavailable)
+		return
+	}
 	switch {
 	case readErr != nil:
 		http.Error(w, "Cannot read proxy request", http.StatusBadRequest)
@@ -180,9 +216,19 @@ func (p *InterceptProxy) inspect(e *types.NetworkEvent, data, hostname string) {
 	}
 }
 
-func (p *InterceptProxy) record(e types.NetworkEvent) {
+func (p *InterceptProxy) record(e types.NetworkEvent) bool {
+	size := len(e.Host) + len(e.Method) + len(e.URL) + len(e.BodySnippet)
+	for k := range e.Headers {
+		e.Headers[k] = "[redacted]"
+		size += len(k) + len(e.Headers[k])
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if len(p.events) >= maxEvents || size > maxEventBytes-p.retained {
+		p.dropped++
+		return false
+	}
+	p.retained += size
 	e.Timestamp = time.Now()
 	p.events = append(p.events, e)
 	detail := fmt.Sprintf("%s %s (blocked=%t)", e.Method, e.URL, e.Blocked)
@@ -211,6 +257,7 @@ func (p *InterceptProxy) record(e types.NetworkEvent) {
 	p.timeline = append(p.timeline, types.TimelineEvent{
 		Timestamp: e.Timestamp, Source: "proxy", Action: "HTTP_REQUEST", Detail: detail, Severity: f.Severity,
 	})
+	return true
 }
 
 // Forward a single request directly. Never inherit host proxy settings or

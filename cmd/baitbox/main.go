@@ -809,7 +809,7 @@ func writeCommandError(stderr io.Writer, subcmd string, err error, secrets ...st
 		fmt.Fprintf(stderr, "baitbox %s: interrupted\n", subcmd)
 		return
 	}
-	fmt.Fprintf(stderr, "baitbox %s: %s\n", subcmd, redactSecrets(err.Error(), secrets...))
+	fmt.Fprintf(stderr, "baitbox %s: %s\n", subcmd, report.TerminalText(redactSecrets(err.Error(), secrets...)))
 }
 
 func printMainUsage(w io.Writer) {

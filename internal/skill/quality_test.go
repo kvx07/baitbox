@@ -152,3 +152,14 @@ func FuzzStaticSourceLines(f *testing.F) {
 		}
 	})
 }
+
+func TestSimulatorDoesNotEchoEndpointCredentials(t *testing.T) {
+	var r ScanResult
+	var call toolCall
+	call.Function.Name = "http_request"
+	call.Function.Arguments = `{"url":"https://name:private-user@service.invalid/private-token?key=private-query","body":"private-body"}`
+	r.intercept(ScanOptions{LLM: &LLMConfig{APIKey: "private-token"}}, call)
+	if len(r.Findings) != 1 || r.Findings[0].RuleID != "BB-AGENT-003" || strings.Contains(r.Findings[0].Evidence, "private-") {
+		t.Error("sensitive agent evidence retained or signal lost")
+	}
+}

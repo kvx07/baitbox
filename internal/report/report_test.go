@@ -633,3 +633,25 @@ func TestRenderPropagatesWriterErrors(t *testing.T) {
 		t.Error("expected summary writer error")
 	}
 }
+
+func TestTerminalControlsAreVisible(t *testing.T) {
+	raw := "notes\x1b[2J\r\nFAKE\u202e"
+	r := sampleReport()
+	r.TargetName = raw
+	r.Findings[0].Evidence = raw
+	r.Findings[0].Metadata = map[string]string{raw: raw}
+	r.Timeline = append(r.Timeline, types.TimelineEvent{Detail: raw})
+	r.FileChanges[0].Path = raw
+	r.NetworkEvents[0].URL = raw
+	var buf bytes.Buffer
+	if err := Render(&buf, r, FormatTerminal, RenderOptions{Verbose: true, NoColor: true}); err != nil {
+		t.Fatal(err)
+	}
+	s := buf.String()
+	if strings.ContainsAny(s, "\r\x1b\u202e") || strings.Contains(s, "\nFAKE") || strings.Count(s, `notes\x1b[2J\r\nFAKE\u202e`) < 7 {
+		t.Error("unescaped terminal fields")
+	}
+	if r.TargetName != raw || r.Findings[0].Evidence != raw {
+		t.Error("modified the evidence")
+	}
+}
