@@ -246,6 +246,12 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 			sb.WriteString(s.paint(severityStyle(f.Severity), line) + "\n")
 
 			loc := f.Location
+			if start := f.Metadata["start_line"]; start != "" {
+				loc = f.SourcePath() + ":" + start
+				if end := f.Metadata["end_line"]; end != "" && end != start {
+					loc += "–" + end
+				}
+			}
 			if loc == "" {
 				loc = "-"
 			}

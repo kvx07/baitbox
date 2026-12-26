@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -89,23 +90,31 @@ type sarifInvocation struct {
 	EndTimeUTC          string `json:"endTimeUtc,omitempty"`
 }
 
-// Keep logical locations such as proxy events intact. Static sources have
-// physical line metadata, including Markdown fences whose display location
-// includes a line suffix. Encode the path separately from the region.
+// SARIF artifact locations must be URI references. Logical labels and
+// tool names can also contain spaces, '#', '%' or non-ASCII characters.
+// Preserve the original location in result.properties.location.
 func physicalLocation(f types.Finding) *sarifPhysicalLocation {
-	loc := &sarifPhysicalLocation{ArtifactLocation: sarifArtifactLocation{URI: f.Location}}
-	start, err := strconv.Atoi(f.Metadata["start_line"])
-	if err != nil || start <= 0 {
-		return loc
+	var loc sarifPhysicalLocation
+	name := f.Location
+	if start, err := strconv.Atoi(f.Metadata["start_line"]); err == nil && start > 0 {
+		end, err := strconv.Atoi(f.Metadata["end_line"])
+		if err != nil || end < start {
+			end = start
+		}
+		loc.Region = &sarifRegion{StartLine: start, EndLine: end}
+		name = filepath.ToSlash(f.SourcePath())
+	} else if u, err := url.Parse(name); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil && (u.RawQuery == "" || u.RawQuery == "redacted") {
+		u.RawPath, u.RawFragment = "", ""
+		loc.ArtifactLocation.URI = u.String()
+		return &loc
 	}
-	end, err := strconv.Atoi(f.Metadata["end_line"])
-	if err != nil || end < start {
-		end = start
+	u := url.URL{Path: name}
+	uri := strings.ReplaceAll(u.EscapedPath(), ":", "%3A")
+	if strings.HasPrefix(uri, "//") {
+		uri = "%2F" + uri[1:]
 	}
-	loc.Region = &sarifRegion{StartLine: start, EndLine: end}
-	u := url.URL{Path: f.SourcePath()}
-	loc.ArtifactLocation.URI = strings.ReplaceAll(u.EscapedPath(), ":", "%3A")
-	return loc
+	loc.ArtifactLocation.URI = uri
+	return &loc
 }
 
 func sarifLevel(sev types.Severity) string {

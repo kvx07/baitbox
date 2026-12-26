@@ -24,7 +24,7 @@ import (
 )
 
 // Version may be overridden at build time with -ldflags -X.
-var Version = "0.2.1"
+var Version = "0.5.0"
 
 // Options configures an MCP command and its proxy allowlist, or a skill
 // scan and its optional simulated agent. Zero Timeout uses the MCP default
