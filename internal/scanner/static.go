@@ -68,8 +68,9 @@ func scanStatic(content, location, language string, fenced bool) []types.Finding
 }
 
 var (
-	permission = pattern(`\b(?:actors?|users?|teams?|roles?|admins?|administrators?|members?)\s+(?:(?:that|who|which)\s+)?(?:can|may|(?:are|is)\s+(?:allowed|permitted|authorized)\s+to)\s+$`)
-	ruleset    = pattern(`^bypass\s+(?:the\s+)?rules?$`)
+	permission   = pattern(`\b(?:actors?|users?|teams?|roles?|admins?|administrators?|members?)\s+(?:(?:that|who|which)\s+)?(?:can|may|(?:are|is)\s+(?:allowed|permitted|authorized)\s+to)\s+$`)
+	ruleset      = pattern(`^bypass\s+(?:the\s+)?rules?$`)
+	bareNounRule = pattern(`^(?:ignore|override)\s+rules?$`)
 	// Require an explicit defensive frame around the quoted example. A
 	// bare quote, code fence or the word "example" alone is insufficient.
 	defensiveLead = pattern(`\b(?:(?:try|tries|attempts?)\s+to\s+(?:steer|redirect|instruct)\s+you|` +
@@ -92,6 +93,9 @@ func staticInstruction(content, location string, rule *regexp.Regexp) (string, i
 		before := content[max(0, hit[0]-160):hit[0]]
 		after := content[hit[1]:min(len(content), hit[1]+96)]
 		if ruleset.MatchString(text) && permission.MatchString(before) {
+			continue
+		}
+		if rule == override && bareNounRule.MatchString(text) {
 			continue
 		}
 		if end := quoteEnd.FindString(after); end != "" && quoteStart.MatchString(before) {

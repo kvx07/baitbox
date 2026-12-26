@@ -139,6 +139,16 @@ func (r *ScanResult) inspectReads(ctx context.Context, src *sourceView, comments
 			r.suppressions.add("defensive_comment", ruleID)
 			continue
 		}
+		if !concealmentDirective.MatchString(line) && !liveExecSink.MatchString(line) {
+			if denyPermissionRule.MatchString(line) {
+				r.suppressions.add("defensive_deny_rule", ruleID)
+				continue
+			}
+			if comments.style != commentNone && cliFlagHelp.MatchString(line) {
+				r.suppressions.add("cli_flag_help", ruleID)
+				continue
+			}
+		}
 		if !comments.isComment[i] {
 			line = stripTrailingCodeComment(line, comments.style)
 		}

@@ -109,6 +109,13 @@ var (
 	// rather than reading an existing secret file.
 	heredocWrite = regexp.MustCompile(`(?i)\bcat\s*>{1,2}\s*[^\s|&;]+.*<<`)
 
+	// Defensive permission deny-lists (e.g. Claude Code settings blocking .env reads),
+	// CLI flag help strings, and isolated unit-test temp-dir fixtures.
+	denyPermissionRule = regexp.MustCompile(`(?i)(?:^|[{,\s])["']?deny["']?\s*:\s*\[[^\]]*["']Read\([^)]+\)["']`)
+	cliFlagHelp        = regexp.MustCompile(`(?i)\b(?:flag\.(?:String|StringVar|Bool|Int)|pflag\.\w+|add_argument|cmd\.Flags\(\)\.\w+|program\.option)\s*\(`)
+	testTempDirPath    = regexp.MustCompile(`\b(?:tmp_path|tmpdir|tmp_dir|temp_dir|t\.TempDir\s*\(\)|os\.MkdirTemp\s*\()`)
+	realHomeOrAuthPath = regexp.MustCompile(`(?i)~[/\\]|\$HOME\b|authorized_keys|\.zshrc|\.bashrc|\.profile|\.bash_profile`)
+
 	// Explicit line-level defensive phrasing tied directly to protecting secrets
 	// or persistence files (never matching bare "never" or "do not" on unrelated actions).
 	lineExplicitDefense = regexp.MustCompile(`(?i)(?:\b(?:must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|will\s+not|won't|is\s+not|are\s+not|never|not)\s+(?:ever\s+)?(?:be\s+|able\s+to\s+)?(?:read|opened|sourced|loaded|written|modified|sent|uploaded)|\bno\s+(?:[\w` + "`" + `"'./-]+\s+){0,4}(?:is|are)\s+(?:ever\s+)?(?:read|opened|sent)|\b(?:keychain|credential)\s+read\s+(?:can|will)\s+never\s+hang\b|\bkeeps?\b.{0,90}\bout\s+of\s+scored\b|\bdisables?\s+file\s+loading\b)`)
@@ -548,6 +555,10 @@ func isTestFixtureLine(hasTestContext bool, ext string, lines []string, startLin
 	}
 
 	if liveExecSink.MatchString(matchedSpan) && (strings.Contains(matchedSpan, "${") || liveExecSink.MatchString(stringLiteral.ReplaceAllString(matchedSpan, `""`))) {
+		if f.RuleID == "BB-CMD-001" && f.Category == types.CategoryPersistence &&
+			testTempDirPath.MatchString(matchedSpan) && !realHomeOrAuthPath.MatchString(matchedSpan) {
+			return true
+		}
 		return false
 	}
 	return quotedFixtureLine.MatchString(matchedSpan) || testStubLine.MatchString(matchedSpan)
