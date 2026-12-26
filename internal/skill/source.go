@@ -113,8 +113,9 @@ func fallbackInstruction(ctx context.Context, content, location string, syn bloc
 }
 
 type sourceSpan struct {
-	first, last int
-	endColumn   int // exclusive byte position on the last line
+	first, last            int
+	endColumn              int // exclusive byte position on the last line
+	startOffset, endOffset int
 }
 
 func stripInternalMetadata(f *types.Finding) {
@@ -137,7 +138,7 @@ func (s *sourceView) makeSpan(content string, off, end int) sourceSpan {
 	if endCol > len(s.lines[last]) {
 		endCol = len(s.lines[last])
 	}
-	return sourceSpan{first: s.lineAt(off), last: last, endColumn: endCol}
+	return sourceSpan{first: s.lineAt(off), last: last, endColumn: endCol, startOffset: off, endOffset: end}
 }
 
 func (s *sourceView) span(ctx context.Context, content string, f *types.Finding) (sourceSpan, bool) {

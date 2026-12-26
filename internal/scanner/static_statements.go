@@ -159,6 +159,8 @@ func maskShellString(s string, start int, code []byte) int {
 
 // Split only bounded windows. Both views preserve byte positions. Comments
 // become spaces in text and code. NUL in code marks the span of a literal.
+// Unlike quoted arguments, regex and JSX text cannot be variable names in
+// an expression. Mask them in both views but retain JSX expressions.
 type stmtSpan struct {
 	start      int
 	text, code string
@@ -167,6 +169,7 @@ type stmtSpan struct {
 
 func (lang syntax) splitStatements(s string) []stmtSpan {
 	var out []stmtSpan
+	var jsx jsxStack
 	clean, code := []byte(s), []byte(s)
 	start, depth := 0, 0
 	emit := func(end int) {
@@ -176,6 +179,14 @@ func (lang syntax) splitStatements(s string) []stmtSpan {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		if lang == javaScript && (len(jsx) != 0 || c == '<') {
+			if end := jsx.literalEnd(s, i, depth, code[start:i]); end > i {
+				clear(clean[i:end])
+				clear(code[i:end])
+				i = end - 1
+				continue
+			}
+		}
 		if c == '\\' {
 			i++
 			if i+1 < len(s) && s[i] == '\r' && s[i+1] == '\n' {
@@ -188,6 +199,14 @@ func (lang syntax) splitStatements(s string) []stmtSpan {
 				for j := i; j < end; j++ {
 					clean[j], code[j] = ' ', ' '
 				}
+				i = end - 1
+				continue
+			}
+		}
+		if c == '/' && (lang == javaScript || lang == ruby) && expressionStart(code[start:i]) {
+			if end := regexEnd(s, i); end > i {
+				clear(clean[i:end])
+				clear(code[i:end])
 				i = end - 1
 				continue
 			}

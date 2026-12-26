@@ -264,14 +264,20 @@ func (r *ScanResult) inspect(ctx context.Context, content, location string, fenc
 		return
 	}
 	ext := strings.ToLower(filepath.Ext(location))
-	syn, codeExt := blockSyntax{}, ext
+	codeExt := ext
 	if fenceLine > 0 {
-		syn = fenceSyntax(lang, content)
-		codeExt = syn.ext
+		codeExt = fenceExt[lang]
 	}
 	src := newSource(ctx, content, location, codeExt, fenceLine)
 	if src == nil || ctx.Err() != nil {
 		return
+	}
+	var syn blockSyntax
+	if fenceLine > 0 {
+		syn = fenceSyntax(ctx, lang, location, src)
+		if ctx.Err() != nil {
+			return
+		}
 	}
 	src.syntax = syn
 	lines := src.lines
@@ -283,8 +289,13 @@ func (r *ScanResult) inspect(ctx context.Context, content, location string, fenc
 
 	// Re-scan after blanking filtered benign lines so an earlier benign comment
 	// or test fixture never masks a later active finding in the same file.
-	workLines := lines
+	baseLines := lines
 	workContent := src.content
+	if len(syn.masks) > 0 {
+		workContent = applyMasks(src.content, syn.masks)
+		baseLines = strings.Split(workContent, "\n")
+	}
+	workLines := baseLines
 	cloned := false
 	for pass := 0; ; pass++ {
 		if ctx.Err() != nil {
@@ -299,11 +310,11 @@ func (r *ScanResult) inspect(ctx context.Context, content, location string, fenc
 		// on a filtered line is replaced by the same number of bytes.
 		mask := func(i int) {
 			if !cloned {
-				workLines = slices.Clone(lines)
+				workLines = slices.Clone(baseLines)
 				cloned = true
 			}
-			if lines[i] != "" && workLines[i] == lines[i] {
-				workLines[i] = strings.Repeat(" ", len(lines[i]))
+			if baseLines[i] != "" && workLines[i] == baseLines[i] {
+				workLines[i] = strings.Repeat(" ", len(baseLines[i]))
 				maskedAny = true
 			}
 		}
@@ -352,6 +363,11 @@ func (r *ScanResult) inspect(ctx context.Context, content, location string, fenc
 				}
 			}
 			if ok {
+				if len(syn.masks) > 0 && hasMaskedByte(syn.masks, span.startOffset, span.endOffset) &&
+					span.startOffset >= 0 && span.endOffset <= len(src.content) &&
+					f.Evidence == workContent[span.startOffset:span.endOffset] {
+					f.Evidence = src.content[span.startOffset:span.endOffset]
+				}
 				if src.resolved && (f.RuleID == "BB-SEC-001" || f.RuleID == "BB-CMD-001") {
 					// Restore the imported spelling for evidence.
 					original := strings.Join(src.original[startLine:endLine+1], "\n")

@@ -762,7 +762,6 @@ var (
 	htmlTagEnd     = pattern(`<([a-z][\w:-]*)(?:\s+[^<>]*)?$`)
 	htmlClosingTag = pattern(`^\s*</([\w:-]+)\s*>`)
 	htmlAttribute  = pattern(`\s+[\w:-]+\s*=\s*["']`)
-	commandString  = pattern(`(?:\b(?:exec(?:Sync)?|system|popen|run|spawn(?:Sync)?)\s*\(\s*|\b(?:ba|da|z|k)?sh\s+-c\s+)$`)
 )
 
 func (src staticSource) isMarkup(before string, gt int, pathPrefix, after string) bool {
@@ -778,17 +777,24 @@ func (src staticSource) isMarkup(before string, gt int, pathPrefix, after string
 			return true
 		}
 	}
-	if strings.ContainsAny(pathPrefix, "$~") {
+	if strings.ContainsAny(pathPrefix, "$~") || !strings.ContainsAny(before[:gt], "'\"`") {
 		return false
 	}
-	// In source, require a surrounding literal before applying Markdown
-	// layout rules. Keep commands explicitly passed to a shell executable.
+	// Only a quoted '>' can be Markdown in source. Use the same masks as
+	// flow analysis so an escaped quote, comment or regex before the string
+	// cannot change which literal owns the redirect.
+	stmts := src.syntax.splitStatements(before)
+	if len(stmts) == 0 {
+		return false
+	}
+	st := stmts[len(stmts)-1]
+	gt -= st.start
+	if gt < 0 || gt >= len(st.code) || st.code[gt] != 0 {
+		return false
+	}
+	before = st.text
 	for i := 0; i < gt; i++ {
-		if end := src.syntax.commentEnd(before, i); end > i {
-			i = end - 1
-			continue
-		}
-		if before[i] != '"' && before[i] != '\'' && before[i] != '`' {
+		if st.code[i] != 0 || before[i] != '"' && before[i] != '\'' && before[i] != '`' {
 			continue
 		}
 		end := src.syntax.literalEnd(before, i)
@@ -796,7 +802,7 @@ func (src staticSource) isMarkup(before string, gt int, pathPrefix, after string
 			i = end - 1
 			continue
 		}
-		if commandString.MatchString(before[:i]) {
+		if src.syntax.commandArgument(before[:i], before[i:]+pathPrefix+after) {
 			return false
 		}
 		if tag != nil && htmlAttribute.MatchString(tag[0]) {
