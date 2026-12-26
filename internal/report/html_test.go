@@ -72,6 +72,34 @@ func TestHTMLBoundsAndPartialResults(t *testing.T) {
 	}
 }
 
+func TestHTMLFiltersReflectAvailableDimensions(t *testing.T) {
+	r := sampleReport()
+	var buf bytes.Buffer
+	render := func(reports ...*types.Report) string {
+		t.Helper()
+		buf.Reset()
+		if err := RenderHTML(&buf, reports, RenderOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	if page := render(r); strings.Contains(page, "Filter by verdict") || strings.Contains(page, "Filter by baseline") {
+		t.Fatal("unnecessary controls on a single run without baseline")
+	}
+	r.Comparison = &types.Comparison{New: 1, Unchanged: len(r.Findings) - 1}
+	for i := range r.Findings {
+		r.Findings[i].BaselineState = "unchanged"
+	}
+	r.Findings[0].BaselineState = "new"
+	other := types.Report{TargetName: "other", Incomplete: true}
+	page := render(r, &other)
+	for _, part := range []string{"Filter by verdict", "Find a target", "Filter by baseline", `data-state="new"`, `data-state="unchanged"`, `class="target INCOMPLETE"`, "Clear filters"} {
+		if !strings.Contains(page, part) {
+			t.Errorf("missing filter context %q", part)
+		}
+	}
+}
+
 type brokenHTMLWriter struct{ failure error }
 
 func (w brokenHTMLWriter) Write([]byte) (int, error) { return 0, w.failure }
