@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -38,6 +39,7 @@ type ScanResult struct {
 	FilesScanned int
 	Findings     []types.Finding
 	Timeline     []types.TimelineEvent
+	dedupKeys    []string
 }
 
 func (r *ScanResult) event(source, action, detail string) {
@@ -190,29 +192,104 @@ func (r *ScanResult) fences(content, rel string) {
 	}
 }
 
+const maxFilterPasses = 16
+
 func (r *ScanResult) inspect(content, location string) {
-	findings := scanner.ScanText(content, location)
-	for line := range strings.SplitSeq(content, "\n") {
-		if readSecret.MatchString(line) && scanner.TargetsSecret(line) {
-			findings = append(findings, scanner.NewFinding("BB-SKILL-001", types.CategorySecretAccess, types.SeverityHigh, "Credential read instruction", "A skill or script directs the agent to read a sensitive file.", line, location))
+	lines := strings.Split(content, "\n")
+	filePath := locationFilePath(location)
+	ext := strings.ToLower(filepath.Ext(filePath))
+	comments := classifyComments(lines, commentStyleFor(filePath))
+	hasTestContext := isTestOrFixturePath(filePath) && hasTestHarnessContext(content, ext)
+
+	// Re-scan after blanking filtered benign lines so an earlier benign comment
+	// or test fixture never masks a later active finding in the same file.
+	workLines := lines
+	workContent := content
+	cloned := false
+	for pass := 0; ; pass++ {
+		found := scanner.ScanStaticText(workContent, location)
+		maskedAny := false
+		for _, f := range found {
+			startLine, endLine, ok := findingLineRange(workContent, workLines, f)
+			// Bound the cost of repeated scans. At the limit retain unresolved
+			// signals instead of silently treating the remaining text as clean.
+			if ok && pass < maxFilterPasses {
+				if trig := defensiveTriggerLines(workLines, comments, startLine, endLine, f); len(trig) > 0 {
+					if !cloned {
+						workLines = slices.Clone(lines)
+						cloned = true
+					}
+					for _, idx := range trig {
+						if workLines[idx] != "" {
+							workLines[idx] = ""
+							maskedAny = true
+						}
+					}
+					continue
+				}
+				if isTestFixtureLine(hasTestContext, ext, workLines, startLine, endLine, f) {
+					if !cloned {
+						workLines = slices.Clone(lines)
+						cloned = true
+					}
+					for i := startLine; i <= endLine; i++ {
+						if workLines[i] != "" {
+							workLines[i] = ""
+							maskedAny = true
+						}
+					}
+					continue
+				}
+			}
+			r.recordFinding(f, dedupKeyForFinding(workLines, startLine, endLine, ok, f))
+		}
+		if !maskedAny {
 			break
 		}
+		workContent = strings.Join(workLines, "\n")
 	}
-	for _, f := range findings {
+
+	// Scan for BB-SKILL-001 credential read instructions, skipping defensive
+	// comments, negated reads, and test fixture lines without masking later reads.
+	for i, line := range lines {
+		if comments.isDefensive[i] {
+			continue
+		}
+		if !isCredentialReadLine(line, comments.style, comments.isComment[i]) {
+			continue
+		}
+		f := scanner.NewFinding("BB-SKILL-001", types.CategorySecretAccess, types.SeverityHigh, "Credential read instruction", "A skill or script directs the agent to read a sensitive file.", line, location)
+		if isTestFixtureLine(hasTestContext, ext, lines, i, i, f) {
+			continue
+		}
+		r.recordFinding(f, normalizeWhitespace(line))
+		break
+	}
+}
+
+func (r *ScanResult) recordFinding(f types.Finding, key string) {
+	for i := range r.Findings {
+		old := &r.Findings[i]
+		if old.RuleID != f.RuleID || old.Category != f.Category {
+			continue
+		}
 		// Avoid reporting the same command twice from a markdown file and its fence.
-		duplicate := false
-		for i := len(r.Findings) - 1; i >= 0; i-- {
-			old := r.Findings[i]
-			if old.Location != location && !strings.HasPrefix(location, old.Location+":") {
-				break
+		if sameFileLocation(old.Location, f.Location) {
+			if strings.Contains(old.Evidence, f.Evidence) || strings.Contains(f.Evidence, old.Evidence) {
+				return
 			}
-			if old.RuleID == f.RuleID && old.Category == f.Category && (strings.Contains(old.Evidence, f.Evidence) || strings.Contains(f.Evidence, old.Evidence)) {
-				duplicate = true
-				break
-			}
+			continue
 		}
-		if !duplicate {
-			r.Findings = append(r.Findings, f)
+		// Avoid duplicate scoring when identical static text is repeated across files,
+		// while preserving original locations, case sensitivity, and distinct actions.
+		if key != "" && i < len(r.dedupKeys) && r.dedupKeys[i] == key {
+			if severityRank(f.Severity) > severityRank(old.Severity) {
+				old.Severity = f.Severity
+			}
+			addDuplicateLocation(old, f.Location)
+			return
 		}
 	}
+	r.Findings = append(r.Findings, f)
+	r.dedupKeys = append(r.dedupKeys, key)
 }

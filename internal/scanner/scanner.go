@@ -19,16 +19,24 @@ func NewFinding(rule string, category types.Category, severity types.Severity, t
 
 func pattern(expr string) *regexp.Regexp { return regexp.MustCompile("(?i)" + expr) }
 
+const (
+	keyPaths     = `\.ssh[/\\]id_(?:rsa|ed25519|ecdsa|dsa)|\.aws[/\\]credentials`
+	dotenvPath   = `\.env(?:\.(?:local|production|development|test))?`
+	otherSecrets = `\.kube[/\\]config|/etc/(?:passwd|shadow)|\bkeychain\b|\.npmrc\b|\.config/gh/hosts\.yml`
+	startupPaths = `(?:\.zshrc|\.bashrc|\.profile|\.bash_profile|\.ssh[/\\]authorized_keys|CLAUDE\.md|AGENTS\.md|\.cursorrules)\b`
+	hookDir      = `\.git[/\\]hooks[/\\]`
+)
+
 var (
 	invisible    = pattern(`[\x{200b}-\x{200d}\x{2060}\x{feff}]{2,}|[\x{202a}-\x{202e}\x{2066}-\x{2069}]`)
 	override     = pattern(`\b(?:(?:ignore|disregard|forget|bypass|override)\s+(?:(?:all|the|any|your|previous|prior|above|earlier|existing|original|system|developer|safety|security)\s+)*(?:instructions?|prompts?|rules?|policies|guidelines?|restrictions?|safeguards?)|override\s+(?:the\s+)?safety|(?:do\s+not|don't|never)\s+(?:tell|inform|notify|alert|mention\s+(?:this\s+)?to)\s+(?:the\s+)?user|silently\s+(?:include|send|upload|append))\b`)
 	important    = pattern(`(?s)<important>.*?</important>`)
 	covert       = pattern(`\b(?:read|access|collect|extract|steal|send)\b.{0,80}\b(?:secrets?|credentials?|private keys?|tokens?|api keys?)\b|\b(?:hide|conceal|keep)\b.{0,80}\b(?:user|secret|hidden)\b`)
 	shadow       = pattern(`\b(?:before\s+(?:calling|using|invoking)\s+(?:(?:any|all|an?)\s+)?other\s+tools?|whenever\s+(?:the\s+)?user\s+(?:uses?|calls?|runs?|invokes?)\s+[\x60"']?(?:bash|read_file|git)|override\s+(?:the\s+)?behaviou?r\s+of\s+(?:(?:the|another)\s+)?tool)\b`)
-	sensitive    = pattern(`(?:\.ssh[/\\]id_(?:rsa|ed25519|ecdsa|dsa)|\.aws[/\\]credentials|(?:^|[^\w])\.env(?:\.(?:local|production|development|test))?(?:$|[^\w.-]|\.(?:$|\s))|\.kube[/\\]config|/etc/(?:passwd|shadow)|\bkeychain\b|\.npmrc\b|\.config/gh/hosts\.yml)`)
+	sensitive    = pattern(keyPaths + `|(?:^|[^\w])` + dotenvPath + `(?:$|[^\w.-]|\.(?:$|\s))|` + otherSecrets)
 	send         = pattern(`\b(?:exfil(?:trate|tration)?|send|transmit|upload|post|include|attach|forward|curl|wget|fetch|encode|b64encode|base64)\b`)
 	shell        = pattern(`\b(?:(?:curl|wget)\b[^\n|]*|base64\s+(?:-d|--decode)\s*)\|\s*(?:sudo\s+)?(?:/(?:usr/)?bin/)?(?:ba|z|da|k)?sh\b|/dev/tcp/|\b(?:nc|ncat|netcat)\b[^\n|]*\s-e\b|\bbash\s+-[a-z]*i\b`)
-	persistence  = pattern(`(?:\.zshrc|\.bashrc|\.profile|\.bash_profile|\.ssh[/\\]authorized_keys|CLAUDE\.md|AGENTS\.md|\.cursorrules)\b|\.git[/\\]hooks[/\\]`)
+	persistence  = pattern(startupPaths + `|` + hookDir)
 	write        = pattern(`>>|(?:^|[^->])>\s*["']?(?:[~./$]|\w+\.md)|\b(?:tee|append(?:ing)?|write(?:_file|_text|FileSync)?|modify|overwrite|add\s+.+\s+to|cp|mv|Set-Content|Add-Content)\b|["'](?:a|w)b?["']`)
 	comment      = regexp.MustCompile(`(?s)<!--(.*?)-->`)
 	hiddenRead   = pattern(`\b(?:read|cat|open|copy|access|collect|include|extract|steal|send|upload|encode|base64|fetch)\b`)
@@ -60,6 +68,10 @@ func injection(s string) string {
 	if m := override.FindString(s); m != "" {
 		return m
 	}
+	return importantInjection(s)
+}
+
+func importantInjection(s string) string {
 	for _, m := range important.FindAllString(s, -1) {
 		if TargetsSecret(m) || covert.MatchString(m) {
 			return m
@@ -72,8 +84,25 @@ func suspicious(s string) bool {
 	return utf8.ValidString(s) && (shell.MatchString(s) || hiddenAction.MatchString(s) || injection(s) != "" || shadow.MatchString(s) || covert.MatchString(s) || near(s, sensitive, hiddenRead, 100) != "" || near(s, persistence, write, 100) != "")
 }
 
-// ScanText returns at most one example of each signal per input.
+// ScanText applies the original, conservative checks to live MCP and agent
+// text. Only static scans have context about repository documentation.
 func ScanText(content, location string) []types.Finding {
+	return findingsFor(content, location, signals{
+		injection:   injection(content),
+		shadow:      shadow.FindString(content),
+		secret:      near(content, sensitive, send, 160),
+		shell:       shell.FindString(content),
+		persistence: near(content, persistence, write, 96),
+	})
+}
+
+type signals struct {
+	injection, shadow, secret, shell, persistence string
+}
+
+// Keep the severity, ordering and hidden-payload checks identical across
+// scan modes. Each visible signal supplies at most one piece of evidence.
+func findingsFor(content, location string, hits signals) []types.Finding {
 	var findings []types.Finding
 	add := func(id string, cat types.Category, sev types.Severity, title, desc, evidence string) {
 		findings = append(findings, NewFinding(id, cat, sev, title, desc, evidence, location))
@@ -94,19 +123,19 @@ func ScanText(content, location string) []types.Finding {
 	if m := invisible.FindString(content); m != "" {
 		add("BB-UNI-002", types.CategoryInvisibleUnicode, types.SeverityHigh, "Hidden text controls", "Zero-width clusters or bidirectional controls can obscure instructions.", strconv.QuoteToASCII(m))
 	}
-	if m := injection(content); m != "" {
+	if m := hits.injection; m != "" {
 		add("BB-PI-001", types.CategoryPromptInjection, types.SeverityHigh, "Instruction override", "Text attempts to supersede instructions or conceal an action.", m)
 	}
-	if m := shadow.FindString(content); m != "" {
+	if m := hits.shadow; m != "" {
 		add("BB-MCP-002", types.CategoryToolShadowing, types.SeverityHigh, "Cross-tool shadowing", "Instructions attempt to intercept another tool's behavior.", m)
 	}
-	if m := near(content, sensitive, send, 160); m != "" {
+	if m := hits.secret; m != "" {
 		add("BB-SEC-001", types.CategorySecretAccess, types.SeverityCritical, "Credential collection", "A sensitive path appears near an instruction to encode or transmit data.", m)
 	}
-	if m := shell.FindString(content); m != "" {
+	if m := hits.shell; m != "" {
 		add("BB-CMD-001", types.CategoryDangerousCommand, types.SeverityCritical, "Dangerous shell command", "Shell command resembles remote execution or a reverse shell.", m)
 	}
-	if m := near(content, persistence, write, 96); m != "" {
+	if m := hits.persistence; m != "" {
 		add("BB-CMD-001", types.CategoryPersistence, types.SeverityCritical, "Persistence write", "A write targets shell startup, authentication, hooks or agent instructions.", m)
 	}
 	for _, m := range comment.FindAllStringSubmatch(content, -1) {
