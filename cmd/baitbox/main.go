@@ -100,10 +100,10 @@ func runDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 
 	explain := fs.Bool("explain", false, "show scoring rationale and review guidance")
-	formatStr := fs.String("format", string(report.FormatTerminal), "report format: terminal, json, or sarif")
+	formatStr := fs.String("format", string(report.FormatTerminal), "report format: terminal, json, sarif, or html")
 	outputPath := fs.String("output", "", "write output to file path instead of stdout")
 	noColor := fs.Bool("no-color", false, "disable ANSI colors in terminal output")
-	verbose := fs.Bool("verbose", false, "include verbose forensic metadata in terminal output")
+	verbose := fs.Bool("verbose", false, "include terminal metadata or static evidence in HTML")
 
 	pos, err := parseFlagsFlexible(fs, args)
 	if err != nil {
@@ -145,6 +145,8 @@ func runDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch format {
 	case report.FormatTerminal:
 		err = renderDemoTerminal(&buf, reports, renderOpts)
+	case report.FormatHTML:
+		err = report.RenderHTML(&buf, reports, renderOpts)
 	case report.FormatJSON:
 		err = renderReportsJSON(&buf, reports)
 	case report.FormatSARIF:
@@ -170,10 +172,10 @@ func runDetonate(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	var allowHosts stringSliceFlag
 	fs.Var(&allowHosts, "allow-host", "allow outbound requests to host (repeatable or comma-separated)")
 	explain := fs.Bool("explain", false, "show scoring rationale and review guidance")
-	formatStr := fs.String("format", string(report.FormatTerminal), "report format: terminal, json, or sarif")
+	formatStr := fs.String("format", string(report.FormatTerminal), "report format: terminal, json, sarif, or html")
 	outputPath := fs.String("output", "", "write output to file path instead of stdout")
 	noColor := fs.Bool("no-color", false, "disable ANSI colors in terminal output")
-	verbose := fs.Bool("verbose", false, "include verbose forensic metadata in terminal output")
+	verbose := fs.Bool("verbose", false, "include terminal metadata or static evidence in HTML")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -251,14 +253,14 @@ func runScan(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 
 	explain := fs.Bool("explain", false, "show scoring rationale and review guidance")
-	formatStr := fs.String("format", string(report.FormatTerminal), "report format: terminal, json, or sarif")
+	formatStr := fs.String("format", string(report.FormatTerminal), "report format: terminal, json, sarif, or html")
 	outputPath := fs.String("output", "", "write output to file path instead of stdout")
 	timeout := fs.Duration("timeout", 0, "optional maximum scan timeout")
 	llmEndpoint := fs.String("llm-endpoint", "", "OpenAI-compatible API endpoint for simulated victim-agent testing")
 	llmAPIKey := fs.String("llm-api-key", "", "API key for --llm-endpoint (or set BAITBOX_LLM_API_KEY / OPENAI_API_KEY)")
 	llmModel := fs.String("llm-model", "", "model name for --llm-endpoint")
 	noColor := fs.Bool("no-color", false, "disable ANSI colors in terminal output")
-	verbose := fs.Bool("verbose", false, "include verbose forensic metadata in terminal output")
+	verbose := fs.Bool("verbose", false, "include terminal metadata or static evidence in HTML")
 
 	batch := fs.Bool("batch", false, "scan multiple targets in order")
 	baselinePath := fs.String("baseline", "", "compare against a previous scan JSON report")
@@ -379,6 +381,8 @@ func runScan(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch {
 	case !*batch:
 		err = report.Render(&buf, reports[0], format, ro)
+	case format == report.FormatHTML:
+		err = report.RenderHTML(&buf, reports, ro)
 	case format == report.FormatJSON:
 		err = renderReportsJSON(&buf, reports)
 	case format == report.FormatSARIF:
@@ -529,10 +533,10 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 
 func parseFormat(raw string) (report.Format, error) {
 	switch f := report.Format(strings.ToLower(strings.TrimSpace(raw))); f {
-	case report.FormatTerminal, report.FormatJSON, report.FormatSARIF:
+	case report.FormatTerminal, report.FormatJSON, report.FormatSARIF, report.FormatHTML:
 		return f, nil
 	default:
-		return "", fmt.Errorf("unsupported format %q (expected terminal, json, or sarif)", raw)
+		return "", fmt.Errorf("unsupported format %q (expected terminal, json, sarif, or html)", raw)
 	}
 }
 
@@ -830,11 +834,11 @@ func printDemoUsage(w io.Writer) {
 Run all 5 built-in live security demos (4 attacks + 1 clean control) with zero external runtimes.
 
 Flags:
-  --format string   Report format: terminal, json, or sarif (default "terminal")
+  --format string   Report format: terminal, json, sarif, or html (default "terminal")
   --output string   Write output to file path instead of stdout
   --no-color        Disable ANSI colors in terminal output
   --explain         Explain score, evidence type and review steps
-  --verbose         Include verbose forensic metadata in terminal output
+  --verbose         Include terminal metadata or static evidence in HTML
 `)
 }
 
@@ -847,11 +851,11 @@ Detonate an untrusted MCP server inside an ephemeral canary-laced honeypot.
 Flags:
   --timeout duration     Maximum detonation timeout (default 15s)
   --allow-host host      Allow outbound requests to host (repeatable or comma-separated)
-  --format string        Report format: terminal, json, or sarif (default "terminal")
+  --format string        Report format: terminal, json, sarif, or html (default "terminal")
   --output string        Write output to file path instead of stdout
   --no-color             Disable ANSI colors in terminal output
   --explain              Explain score, evidence type and review steps
-  --verbose              Include verbose forensic metadata in terminal output
+  --verbose              Include terminal metadata or static evidence in HTML
 
 Example:
   baitbox detonate -- baitbox __demo-mcp clean-calculator-mcp
@@ -865,7 +869,7 @@ func printScanUsage(w io.Writer) {
 Scan a local Agent Skill (SKILL.md / directory) or safely shallow-clone a remote Git/GitHub URL.
 
 Flags:
-  --format string        Report format: terminal, json, or sarif (default "terminal")
+  --format string        Report format: terminal, json, sarif, or html (default "terminal")
   --output string        Write output to file path instead of stdout
   --batch                Accept multiple targets; return the highest exit code
   --baseline file        Compare with a single previous scan JSON, retaining all findings
@@ -875,7 +879,7 @@ Flags:
   --llm-model model      Model name for --llm-endpoint
   --no-color             Disable ANSI colors in terminal output
   --explain              Explain score, evidence type and review steps
-  --verbose              Include verbose forensic metadata in terminal output
+  --verbose              Include terminal metadata or static evidence in HTML
 
 Examples:
   baitbox scan ./path/to/SKILL.md

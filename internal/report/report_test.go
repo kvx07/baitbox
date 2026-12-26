@@ -310,7 +310,7 @@ func TestRenderErrors(t *testing.T) {
 	if err := Render(nil, sampleReport(), FormatTerminal, RenderOptions{}); err == nil {
 		t.Error("expected error for nil writer")
 	}
-	if err := Render(&buf, sampleReport(), Format("html"), RenderOptions{}); err == nil {
+	if err := Render(&buf, sampleReport(), Format("xml"), RenderOptions{}); err == nil {
 		t.Error("expected error for unsupported format")
 	}
 	// Format matching is case-insensitive.

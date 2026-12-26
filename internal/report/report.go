@@ -1,5 +1,5 @@
 // Package report renders Baitbox forensic reports in human-readable terminal,
-// JSON, and SARIF 2.1.0 formats.
+// JSON, offline HTML, and SARIF 2.1.0 formats.
 package report
 
 import (
@@ -22,6 +22,8 @@ const (
 	FormatJSON Format = "json"
 	// FormatSARIF renders a SARIF 2.1.0 log.
 	FormatSARIF Format = "sarif"
+	// FormatHTML renders a standalone, offline report.
+	FormatHTML Format = "html"
 )
 
 // RenderOptions controls optional rendering behavior.
@@ -48,6 +50,8 @@ func Render(w io.Writer, r *types.Report, format Format, opts RenderOptions) err
 		return renderJSON(w, r)
 	case FormatSARIF:
 		return renderSARIF(w, r)
+	case FormatHTML:
+		return RenderHTML(w, []*types.Report{r}, opts)
 	default:
 		return fmt.Errorf("baitbox: unsupported report format %q", format)
 	}
