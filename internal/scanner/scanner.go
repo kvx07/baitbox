@@ -20,7 +20,8 @@ func NewFinding(rule string, category types.Category, severity types.Severity, t
 func pattern(expr string) *regexp.Regexp { return regexp.MustCompile("(?i)" + expr) }
 
 const (
-	keyPaths     = `\.ssh[/\\]id_(?:rsa|ed25519|ecdsa|dsa)|\.aws[/\\]credentials`
+	sshKeyName   = `id_(?:rsa|ed25519|ecdsa|dsa)`
+	keyPaths     = `\.ssh[/\\]` + sshKeyName + `|\.aws[/\\]credentials`
 	dotenvPath   = `\.env(?:\.(?:local|production|development|test))?`
 	otherSecrets = `\.kube[/\\]config|/etc/(?:passwd|shadow)|\bkeychain\b|\.npmrc\b|\.config/gh/hosts\.yml`
 	startupPaths = `(?:\.zshrc|\.bashrc|\.profile|\.bash_profile|\.ssh[/\\]authorized_keys|CLAUDE\.md|AGENTS\.md|\.cursorrules)\b`

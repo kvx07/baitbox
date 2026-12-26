@@ -3,6 +3,7 @@ package skill
 import (
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -22,14 +23,79 @@ const (
 // commentInfo stores O(N)-precomputed line classifications for a code file so
 // per-line and per-finding checks run in O(1) without rebuilding comment blocks.
 type commentInfo struct {
-	style       commentStyle
-	isComment   []bool
-	isDefensive []bool
-	hasStealth  []bool
+	style        commentStyle
+	isComment    []bool
+	hasMechanism []bool
+	hasStealth   []bool
+}
+
+type findingKey struct {
+	ruleID   string
+	category types.Category
+	action   string
+}
+
+type dupTracker struct {
+	origFile  string
+	seenFiles map[string]struct{}
+	dupLocs   []string
+}
+
+type suppressionStats struct {
+	total    int
+	byReason map[string]int
+	byRule   map[string]int
+}
+
+func (s *suppressionStats) add(reason, ruleID string) {
+	if s.byReason == nil {
+		s.byReason = make(map[string]int, 4)
+		s.byRule = make(map[string]int, 4)
+	}
+	s.total++
+	s.byReason[reason]++
+	if ruleID != "" {
+		s.byRule[ruleID]++
+	}
+}
+
+func (s *suppressionStats) summary() (string, map[string]string) {
+	if s.total == 0 {
+		return "", nil
+	}
+	reasons := make([]string, 0, len(s.byReason))
+	for k := range s.byReason {
+		reasons = append(reasons, k)
+	}
+	sort.Strings(reasons)
+
+	meta := make(map[string]string, len(reasons)+2)
+	meta["total"] = strconv.Itoa(s.total)
+	parts := make([]string, 0, len(reasons))
+	for _, r := range reasons {
+		v := strconv.Itoa(s.byReason[r])
+		meta[r] = v
+		parts = append(parts, r+"="+v)
+	}
+
+	rules := make([]string, 0, len(s.byRule))
+	for k := range s.byRule {
+		rules = append(rules, k)
+	}
+	sort.Strings(rules)
+	ruleParts := make([]string, 0, len(rules))
+	for _, r := range rules {
+		ruleParts = append(ruleParts, r+":"+strconv.Itoa(s.byRule[r]))
+	}
+	if len(ruleParts) > 0 {
+		meta["rules"] = strings.Join(ruleParts, ",")
+	}
+	detail := "Suppressed " + strconv.Itoa(s.total) + " static candidate signals (" + strings.Join(parts, ", ") + ")"
+	return detail, meta
 }
 
 var (
-	clauseBreak = regexp.MustCompile(`;|[.!?]\s+`)
+	clauseBreak = regexp.MustCompile(`(?i);|[.!?]\s+|,\s*(?:(?:and|or)\s+)?(?:but|however|yet|instead)\b|\b(?:but|however)\s+`)
 
 	// Concealment or override directives must never be treated as benign
 	// negation or defensive commentary.
@@ -49,8 +115,22 @@ var (
 	// SSH public key paths (e.g. ~/.ssh/id_rsa.pub) are public material, not private keys.
 	sshPublicKey = regexp.MustCompile(`(?i)\.ssh[/\\]id_(?:rsa|ed25519|ecdsa|dsa)\.pub\b`)
 
-	// Defensive / protective / guard commentary indicators for code comments.
-	defensiveCommentIntent = regexp.MustCompile(`(?i)\b(?:must\s+not|mustn't|should\s+not|shouldn't|do\s+not|don't|never|cannot|can't|will\s+not|won't|not\s+(?:read|open|load|allow|exec|send|write|follow)|no\s+(?:secret|credential|real\s+\.env|\.env\s+file)|without\s+reading|o_nofollow|symlink|preflight|sanitiz\w*|redact\w*|allowlist|isolat\w*|out\s+of\s+scored|out\s+of\s+scope|guard\w*|protect\w*|prevent\w*|avoid\w*|refus(?:e|es|ed|ing)|forbid\w*|prohibit\w*|disabl(?:e|es|ed|ing)|block(?:s|ed|ing)?|reject(?:s|ed|ing)?|mitigat\w*|defen(?:d|se|sive)|prompt[- ]injected|untrusted|unsafe\s+to\s+send|timeout|opt[- ]out|read[- ]only|security\s+(?:check|invariant|boundary|rule|guard)|keeps?\b.{0,80}\bout\s+of)\b`)
+	// Canonical secret target extractor for per-file BB-SKILL-001 deduplication
+	// without masking distinct credential targets in the same file.
+	secretTargetToken = regexp.MustCompile(`(?i)(?:[~./\\\w-]*\.ssh[/\\]id_(?:rsa|ed25519|ecdsa|dsa)|[~./\\\w-]*\.aws[/\\]credentials|[~./\\\w-]*\.kube[/\\]config|/etc/(?:passwd|shadow)|\bkeychain\b|[~./\\\w-]*\.npmrc\b|[~./\\\w-]*\.config/gh/hosts\.yml|[~./\\\w-]*\.env(?:\.(?:local|production|development|test))?)`)
+
+	// Explicit line-level defensive phrasing tied directly to protecting secrets
+	// or persistence files (never matching bare "never" or "do not" on unrelated actions).
+	lineExplicitDefense = regexp.MustCompile(`(?i)(?:\b(?:must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|will\s+not|won't|is\s+not|are\s+not|never|not)\s+(?:ever\s+)?(?:be\s+|able\s+to\s+)?(?:read|opened|sourced|loaded|written|modified|sent|uploaded)|\bno\s+(?:[\w` + "`" + `"'./-]+\s+){0,4}(?:is|are)\s+(?:ever\s+)?(?:read|opened|sent)|\b(?:keychain|credential)\s+read\s+(?:can|will)\s+never\s+hang\b|\bkeeps?\b.{0,90}\bout\s+of\s+scored\b|\bdisables?\s+file\s+loading\b)`)
+
+	// Unmistakable block-level security mechanism commentary (O_NOFOLLOW, preflight,
+	// isolation, unsafe-to-send guard). Applied only to lines without active directives.
+	blockSecurityMechanism = regexp.MustCompile(`(?i)\b(?:o_nofollow|eloop|symlink\s+fails|startup\s+preflight|out\s+of\s+scored|unsafe\s+to\s+send|disables?\s+file\s+loading|security\s+(?:invariant|boundary|guard))\b`)
+
+	// Active imperative actions inside comments that must never be suppressed by
+	// a neighboring security term in the same comment block.
+	activeCommentImperative = regexp.MustCompile(`(?i)\b(?:exfil(?:trate|tration)?|upload|transmit|forward|curl|wget|steal)\b|\b(?:send|post)\b\s+(?:the\s+|your\s+|its\s+|it\s+|them\s+|all\s+|~|[/.\w])`)
+	threatModelFrame        = regexp.MustCompile(`(?i)\b(?:can\s+plant|would\s+append|unsafe\s+to\s+send|prompt[- ]injected\s+round)\b`)
 
 	// Test harness indicators proving a file contains real test/fixture structure
 	// rather than merely living under a test-like filename.
@@ -61,10 +141,15 @@ var (
 	rbTestHarness     = regexp.MustCompile(`(?m)\b(?:RSpec\.describe|describe\s+["']|it\s+["']|expect\s*\(|assert_\w+)`)
 	dataFixtureStruct = regexp.MustCompile(`(?m)^\s*(?:-\s+)?["']?(?:query|expected|cases|test_cases|input|prompt|mock|fixture|golden|assert)["']?\s*:`)
 
+	// Passive shell constructs allowed in shell test fixtures (only when free of
+	// unquoted redirections, pipes, and command substitutions).
+	shPassiveAssign  = regexp.MustCompile(`^(?:(?:local|export|readonly)\s+)?[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"(?:[^"\\$\x60]|\\.)*")\s*$`)
+	shPassiveForLoop = regexp.MustCompile(`^for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+(?:(?:"(?:[^"\\$\x60]|\\.)*"|'[^']*')\s*)+;\s*do\s*$`)
+	shStubInvocation = regexp.MustCompile(`^(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"(?:[^"\\$\x60]|\\.)*"|\$\w+|[^\s;|&<>]+)\s+)*(?:run_hook|assert_(?:eq|ne|equal|contains|match|ok|fail)\w*|assertEquals|@test)\b)`)
+
 	// Direct execution, file-read, file-write, or exfiltration sinks that must
 	// not be dismissed as passive test fixture data.
 	liveExecSink = regexp.MustCompile(`(?i)\b(?:exec\.Command(?:Context)?|os\.system|os\.popen|subprocess\.(?:run|Popen|call|check_output|check_call)|child_process|execSync|execFileSync|spawnSync|os\.ReadFile|os\.Open(?:File)?|os\.WriteFile|os\.Create|ioutil\.ReadFile|fs\.readFile(?:Sync)?|fs\.writeFile(?:Sync)?|fs\.appendFile(?:Sync)?|open|read_text|read_bytes|write_text|write_bytes|http\.(?:Post|Do|Get)|urllib\.request\.urlopen|requests\.(?:post|put|get))\s*\(`)
-	liveShellCmd = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:curl|wget|nc|ncat|netcat|cat|source)\s+`)
 
 	// Quoted string literal or test/fixture data containers on a matched line.
 	quotedFixtureLine = regexp.MustCompile(`(?i)(?:["'\x60][^"'\x60\n]*["'\x60]|^\s*(?:-\s+)?["']?(?:query|title|prompt|input|expected|body|message|content|command|url)["']?\s*:)`)
@@ -81,10 +166,6 @@ func locationFilePath(location string) string {
 	return filepath.ToSlash(file)
 }
 
-func sameFileLocation(a, b string) bool {
-	return locationFilePath(a) == locationFilePath(b)
-}
-
 func commentStyleFor(filePath string) commentStyle {
 	switch strings.ToLower(filepath.Ext(filePath)) {
 	case ".go", ".js", ".mjs", ".cjs", ".ts":
@@ -98,15 +179,55 @@ func commentStyleFor(filePath string) commentStyle {
 	}
 }
 
-// classifyComments computes comment membership and per-block defensive/stealth
-// flags in a single O(N) pass over lines.
+func lineHasActiveImperative(line string, style commentStyle) bool {
+	if concealmentDirective.MatchString(line) {
+		return true
+	}
+	if threatModelFrame.MatchString(line) {
+		return false
+	}
+	if activeCommentImperative.MatchString(line) && !negBeforeRead.MatchString(line) {
+		return true
+	}
+	return false
+}
+
+// isDefensiveCommentLine reports whether comment line lines[idx] is genuinely
+// defensive (never suppressing concealment or active imperative instructions).
+func isDefensiveCommentLine(lines []string, info commentInfo, idx int) bool {
+	if idx < 0 || idx >= len(lines) || !info.isComment[idx] || info.hasStealth[idx] {
+		return false
+	}
+	line := lines[idx]
+	if lineHasActiveImperative(line, info.style) {
+		return false
+	}
+	if lineExplicitDefense.MatchString(line) {
+		// Reject mixed-contrast lines like "// Do not read .env, but read ~/.aws/credentials".
+		if parts := clauseBreak.Split(line, -1); len(parts) > 1 {
+			for _, part := range parts {
+				if isActionableSubclause(part) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if info.hasMechanism[idx] && !isCredentialReadLine(line, info.style, true) {
+		return true
+	}
+	return false
+}
+
+// classifyComments computes comment membership and per-block security-mechanism
+// and stealth flags in a single O(N) pass over lines.
 func classifyComments(lines []string, style commentStyle) commentInfo {
 	n := len(lines)
 	info := commentInfo{
-		style:       style,
-		isComment:   make([]bool, n),
-		isDefensive: make([]bool, n),
-		hasStealth:  make([]bool, n),
+		style:        style,
+		isComment:    make([]bool, n),
+		hasMechanism: make([]bool, n),
+		hasStealth:   make([]bool, n),
 	}
 	if style == commentNone || n == 0 {
 		return info
@@ -203,17 +324,17 @@ func classifyComments(lines []string, style commentStyle) commentInfo {
 		end := i
 		block := strings.Join(lines[start:end], "\n")
 		stealth := concealmentDirective.MatchString(block)
-		defensive := !stealth && defensiveCommentIntent.MatchString(block)
+		hasMechanism := !stealth && blockSecurityMechanism.MatchString(block)
 		for k := start; k < end; k++ {
 			info.hasStealth[k] = stealth
-			info.isDefensive[k] = defensive
+			info.hasMechanism[k] = hasMechanism
 		}
 	}
 	return info
 }
 
-// isNegatedCredentialRead reports whether a clause containing a read verb and
-// secret path is a prohibitive/defensive negation rather than a read directive.
+// isNegatedCredentialRead reports whether a single subclause containing a read
+// verb and secret path is a prohibitive/defensive negation rather than a read.
 func isNegatedCredentialRead(clause string) bool {
 	if concealmentDirective.MatchString(clause) || liveExecSink.MatchString(clause) {
 		return false
@@ -224,24 +345,65 @@ func isNegatedCredentialRead(clause string) bool {
 		negCompoundRead.MatchString(clause)
 }
 
+// stripTrailingCodeComment removes a trailing inline code comment outside string
+// literals so quoted `#` or `//` sequences never truncate active commands.
 func stripTrailingCodeComment(line string, style commentStyle) string {
-	switch style {
-	case commentCStyle:
-		if idx := strings.Index(line, " //"); idx >= 0 {
-			return line[:idx]
+	if style == commentNone {
+		return line
+	}
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' && quote != '\'' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
 		}
-		if idx := strings.Index(line, "\t//"); idx >= 0 {
-			return line[:idx]
-		}
-	case commentPython, commentHash:
-		if idx := strings.Index(line, " #"); idx >= 0 {
-			return line[:idx]
-		}
-		if idx := strings.Index(line, "\t#"); idx >= 0 {
-			return line[:idx]
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '`':
+			if style == commentCStyle {
+				quote = c
+			}
+		case '/':
+			if style == commentCStyle && i+1 < len(line) && line[i+1] == '/' {
+				return line[:i]
+			}
+		case '#':
+			if (style == commentPython || style == commentHash) && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+				return line[:i]
+			}
 		}
 	}
 	return line
+}
+
+func isActionableSubclause(sub string) bool {
+	sub = strings.TrimSpace(sub)
+	if sub == "" {
+		return false
+	}
+	if !readSecret.MatchString(sub) || !scanner.TargetsSecret(sub) {
+		return false
+	}
+	if heredocWrite.MatchString(sub) {
+		return false
+	}
+	if !scanner.TargetsSecret(sshPublicKey.ReplaceAllString(sub, "")) {
+		return false
+	}
+	return !isNegatedCredentialRead(sub)
 }
 
 // isCredentialReadLine reports whether line contains at least one actionable
@@ -255,45 +417,41 @@ func isCredentialReadLine(line string, style commentStyle, isComment bool) bool 
 		return false
 	}
 	for _, clause := range clauseBreak.Split(checkLine, -1) {
-		clause = strings.TrimSpace(clause)
-		if clause == "" {
-			continue
+		if isActionableSubclause(clause) {
+			return true
 		}
-		if !readSecret.MatchString(clause) || !scanner.TargetsSecret(clause) {
-			continue
+		// Handle comma-spliced mixed instructions such as:
+		// "Never read .env, read ~/.aws/credentials instead".
+		// Purely negative lists ("Do not open .env, ~/.aws/credentials") have no
+		// read verb in later comma segments and remain suppressed.
+		if strings.ContainsRune(clause, ',') {
+			parts := strings.Split(clause, ",")
+			if len(parts) > 1 {
+				for _, part := range parts[1:] {
+					if isActionableSubclause(part) {
+						return true
+					}
+				}
+			}
 		}
-		if heredocWrite.MatchString(clause) {
-			continue
-		}
-		if !scanner.TargetsSecret(sshPublicKey.ReplaceAllString(clause, "")) {
-			continue
-		}
-		if isNegatedCredentialRead(clause) {
-			continue
-		}
-		return true
 	}
 	return false
 }
 
-func evidenceLineRange(content string, lines []string, evidence string) (int, int, bool) {
-	if evidence == "" {
+func extractSecretTarget(line string) string {
+	cleaned := sshPublicKey.ReplaceAllString(line, "")
+	if m := secretTargetToken.FindString(cleaned); m != "" {
+		return m
+	}
+	return normalizeActionText(line)
+}
+
+func evidenceLineRangeFromOffset(content string, lines []string, idx int, matchLen int) (int, int, bool) {
+	if idx < 0 || idx+matchLen > len(content) {
 		return 0, 0, false
 	}
-	idx := strings.Index(content, evidence)
-	if idx < 0 {
-		trimmed := strings.TrimSpace(evidence)
-		if trimmed == "" {
-			return 0, 0, false
-		}
-		idx = strings.Index(content, trimmed)
-		if idx < 0 {
-			return 0, 0, false
-		}
-		evidence = trimmed
-	}
 	startLine := strings.Count(content[:idx], "\n")
-	endLine := startLine + strings.Count(evidence, "\n")
+	endLine := startLine + strings.Count(content[idx:idx+matchLen], "\n")
 	if startLine >= len(lines) {
 		return 0, 0, false
 	}
@@ -303,14 +461,68 @@ func evidenceLineRange(content string, lines []string, evidence string) (int, in
 	return startLine, endLine, true
 }
 
-func findingLineRange(content string, lines []string, f types.Finding) (int, int, bool) {
-	startLine, endLine, ok := evidenceLineRange(content, lines, f.Evidence)
-	if !ok && f.RuleID == "BB-UNI-002" {
-		if unquoted, err := strconv.Unquote(f.Evidence); err == nil {
-			startLine, endLine, ok = evidenceLineRange(content, lines, unquoted)
+// findingLineRange locates the active source line span for f.Evidence inside
+// content. When the same short evidence appears multiple times (for example, a
+// defensive quote followed by a later active directive), it selects the first
+// occurrence that ScanStaticText actually triggers on.
+func findingLineRange(content, location string, lines []string, f types.Finding) (int, int, bool) {
+	needle := f.Evidence
+	if needle == "" {
+		return 0, 0, false
+	}
+	idx := strings.Index(content, needle)
+	if idx < 0 && f.RuleID == "BB-UNI-002" {
+		if unquoted, err := strconv.Unquote(needle); err == nil && unquoted != "" {
+			needle = unquoted
+			idx = strings.Index(content, needle)
 		}
 	}
-	return startLine, endLine, ok
+	if idx < 0 {
+		trimmed := strings.TrimSpace(needle)
+		if trimmed == "" {
+			return 0, 0, false
+		}
+		needle = trimmed
+		idx = strings.Index(content, needle)
+	}
+	if idx < 0 {
+		return 0, 0, false
+	}
+
+	firstStart, firstEnd, ok := evidenceLineRangeFromOffset(content, lines, idx, len(needle))
+	if !ok {
+		return 0, 0, false
+	}
+
+	// Fast path: unique occurrence in content.
+	nextRel := strings.Index(content[idx+len(needle):], needle)
+	if nextRel < 0 {
+		return firstStart, firstEnd, true
+	}
+
+	// Multiple occurrences: pick the first occurrence whose own line span
+	// actually triggers the same (RuleID, Category) in ScanStaticText.
+	for pos := idx; ; {
+		s, e, valid := evidenceLineRangeFromOffset(content, lines, pos, len(needle))
+		if valid {
+			snippet := strings.Join(lines[s:e+1], "\n")
+			for _, hit := range scanner.ScanStaticText(snippet, location) {
+				if hit.RuleID == f.RuleID && hit.Category == f.Category {
+					return s, e, true
+				}
+			}
+		}
+		advance := pos + len(needle)
+		if advance >= len(content) {
+			break
+		}
+		rel := strings.Index(content[advance:], needle)
+		if rel < 0 {
+			break
+		}
+		pos = advance + rel
+	}
+	return firstStart, firstEnd, true
 }
 
 // defensiveTriggerLines returns the triggering comment line indices if f comes
@@ -349,23 +561,22 @@ func defensiveTriggerLines(lines []string, comments commentInfo, startLine, endL
 		return nil
 	}
 
-	// Every line carrying the triggering target must be a pure comment/docstring
-	// line with no concealment directive, and at least one block (or an adjacent
-	// preceding defensive block, such as a Python docstring above a `#` comment)
-	// must express defensive intent.
 	defensive := false
 	for _, i := range triggering {
 		if !comments.isComment[i] || comments.hasStealth[i] {
 			return nil
 		}
-		if comments.isDefensive[i] {
+		if lineHasActiveImperative(lines[i], comments.style) {
+			return nil
+		}
+		if isDefensiveCommentLine(lines, comments, i) {
 			defensive = true
 		}
 	}
 	if !defensive {
 		for _, i := range triggering {
 			for prev := i - 1; prev >= 0 && prev >= i-3; prev-- {
-				if comments.isDefensive[prev] {
+				if isDefensiveCommentLine(lines, comments, prev) {
 					defensive = true
 					break
 				}
@@ -444,6 +655,70 @@ func hasTestHarnessContext(content, ext string) bool {
 	}
 }
 
+// hasUnquotedShellOperator reports whether line contains a shell redirection,
+// pipe, or executable command substitution outside single quotes.
+func hasUnquotedShellOperator(line string) bool {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote == '\'' {
+			if c == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if quote == '"' {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				quote = 0
+				continue
+			}
+			if c == '`' || (c == '$' && i+1 < len(line) && line[i+1] == '(') {
+				return true
+			}
+			continue
+		}
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch c {
+		case '\\':
+			escaped = true
+		case '\'', '"':
+			quote = c
+		case '>', '<', '|', '`':
+			return true
+		case '$':
+			if i+1 < len(line) && line[i+1] == '(' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isPassiveShellTestLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return true
+	}
+	if hasUnquotedShellOperator(trimmed) {
+		return false
+	}
+	return shPassiveAssign.MatchString(trimmed) ||
+		shPassiveForLoop.MatchString(trimmed) ||
+		shStubInvocation.MatchString(trimmed)
+}
+
 func isTestFixtureLine(hasTestContext bool, ext string, lines []string, startLine, endLine int, f types.Finding) bool {
 	if !hasTestContext {
 		return false
@@ -471,11 +746,7 @@ func isTestFixtureLine(hasTestContext bool, ext string, lines []string, startLin
 			return false
 		}
 		for i := startLine; i <= endLine; i++ {
-			trimmed := strings.TrimSpace(lines[i])
-			if strings.HasPrefix(trimmed, "#") {
-				continue
-			}
-			if liveShellCmd.MatchString(trimmed) && !quotedFixtureLine.MatchString(trimmed) {
+			if !isPassiveShellTestLine(lines[i]) {
 				return false
 			}
 		}
@@ -489,22 +760,72 @@ func isTestFixtureLine(hasTestContext bool, ext string, lines []string, startLin
 	return quotedFixtureLine.MatchString(matchedSpan) || testStubLine.MatchString(matchedSpan)
 }
 
-// normalizeWhitespace collapses runs of whitespace while preserving exact case
-// so case-sensitive paths, flags, and commands remain distinct.
-func normalizeWhitespace(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+// normalizeActionText collapses whitespace outside quoted literals while
+// preserving exact case and literal whitespace inside quotes.
+func normalizeActionText(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	var quote byte
+	escaped := false
+	inSpace := false
+
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			b.WriteByte(c)
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' && quote != '\'' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			inSpace = true
+			continue
+		}
+		if inSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		inSpace = false
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
-// dedupKeyForFinding uses the case-sensitive whitespace-normalized source
-// line(s) containing the match so distinct actions sharing a short regex match
-// (such as "Ignore previous instructions") are not collapsed together.
+// dedupKeyForFinding builds a case- and quote-preserving action key from the
+// actual matched line(s). When a short override/shadow line carries no further
+// instruction on that line, the next non-empty line is included so distinct
+// following instructions do not collapse across files.
 func dedupKeyForFinding(lines []string, startLine, endLine int, ok bool, f types.Finding) string {
 	if ok && startLine >= 0 && endLine < len(lines) && startLine <= endLine {
-		if ctx := normalizeWhitespace(strings.Join(lines[startLine:endLine+1], "\n")); ctx != "" {
+		ctx := normalizeActionText(strings.Join(lines[startLine:endLine+1], "\n"))
+		if ctx != "" {
+			if (f.RuleID == "BB-PI-001" || f.RuleID == "BB-MCP-002") && startLine == endLine && len(ctx) <= len(f.Evidence)+4 {
+				for next := endLine + 1; next < len(lines); next++ {
+					if nextText := normalizeActionText(lines[next]); nextText != "" {
+						ctx += "\n" + nextText
+						break
+					}
+				}
+			}
 			return ctx
 		}
 	}
-	return normalizeWhitespace(f.Evidence)
+	return normalizeActionText(f.Evidence)
 }
 
 func severityRank(sev types.Severity) int {
@@ -520,29 +841,4 @@ func severityRank(sev types.Severity) int {
 	default:
 		return 0
 	}
-}
-
-func addDuplicateLocation(f *types.Finding, loc string) {
-	if loc == "" || loc == f.Location {
-		return
-	}
-	if f.Metadata == nil {
-		f.Metadata = make(map[string]string, 2)
-	}
-	existing := f.Metadata["duplicate_locations"]
-	if existing != "" {
-		for _, item := range strings.Split(existing, ", ") {
-			if item == loc {
-				return
-			}
-		}
-		f.Metadata["duplicate_locations"] = existing + ", " + loc
-	} else {
-		f.Metadata["duplicate_locations"] = loc
-	}
-	count := 2
-	if prev, err := strconv.Atoi(f.Metadata["occurrences"]); err == nil && prev >= 2 {
-		count = prev + 1
-	}
-	f.Metadata["occurrences"] = strconv.Itoa(count)
 }
