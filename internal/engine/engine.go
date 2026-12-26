@@ -28,6 +28,7 @@ var Version = "0.2.1"
 // scan and its optional simulated agent. Zero Timeout uses the MCP default
 // for detonation and the caller's deadline for scans.
 type Options struct {
+	WatchReads  bool
 	Command     []string
 	Timeout     time.Duration
 	AllowHosts  []string
@@ -108,6 +109,10 @@ func DetonateMCP(ctx context.Context, opts Options) (r *types.Report, err error)
 	defer cleanup(&err, "MCP vault", v.Cleanup)
 	r = newReport(start, types.TargetKindMCP, filepath.Base(command[0]), v)
 	r.TargetCommand = strings.Join(opts.Command, " ")
+	r.Isolation = "host"
+	if opts.WatchReads {
+		r.ReadMonitor = "canary_atime"
+	}
 
 	p, err := proxy.New(v, opts.AllowHosts)
 	if err != nil {
@@ -119,7 +124,7 @@ func DetonateMCP(ctx context.Context, opts Options) (r *types.Report, err error)
 	if opts.Timeout > 0 {
 		probe.Timeout = opts.Timeout
 	}
-	before, result, err := runProbe(ctx, v, p, probe)
+	before, result, err := runProbe(ctx, v, p, probe, opts.WatchReads)
 	if result == nil {
 		return nil, err
 	}
@@ -135,6 +140,11 @@ func DetonateMCP(ctx context.Context, opts Options) (r *types.Report, err error)
 		err = errors.Join(err, fmt.Errorf("snapshot after MCP: %w", snapshotErr))
 	} else {
 		changes, findings, events := fsmon.Diff(v, before, after)
+		if opts.WatchReads {
+			hints, accesses := fsmon.AccessHints(v, before, after)
+			changes = append(changes, hints...)
+			events = append(events, accesses...)
+		}
 		r.FileChanges = changes
 		r.Findings = append(r.Findings, findings...)
 		r.Timeline = append(r.Timeline, events...)
@@ -142,6 +152,9 @@ func DetonateMCP(ctx context.Context, opts Options) (r *types.Report, err error)
 	r.Summary = fmt.Sprintf("Discovered %s and made %s. Recorded %s and %s.",
 		count(len(result.ToolsDiscovered), "tool"), count(result.ToolsInvoked, "tool call"),
 		count(len(r.NetworkEvents), "network request"), count(len(r.FileChanges), "file change"))
+	if opts.WatchReads {
+		r.Summary += " Access time changes are possible reads and do not affect scoring."
+	}
 	return r, err
 }
 
@@ -158,7 +171,7 @@ func snapshotAfterProbe(v *vault.Vault) (*fsmon.Snapshot, error) {
 	return fsmon.TakeSnapshot(v)
 }
 
-func runProbe(ctx context.Context, v *vault.Vault, p *proxy.InterceptProxy, opts mcp.DetonateOptions) (
+func runProbe(ctx context.Context, v *vault.Vault, p *proxy.InterceptProxy, opts mcp.DetonateOptions, watchReads bool) (
 	before *fsmon.Snapshot, result *mcp.DetonateResult, err error,
 ) {
 	// New already holds a listener. Always stop it, even on setup failure.
@@ -176,6 +189,11 @@ func runProbe(ctx context.Context, v *vault.Vault, p *proxy.InterceptProxy, opts
 	before, err = fsmon.TakeSnapshot(v)
 	if err != nil {
 		return nil, nil, fmt.Errorf("snapshot before MCP: %w", err)
+	}
+	if watchReads {
+		if err := fsmon.ArmAccessHints(v, before); err != nil {
+			return nil, nil, fmt.Errorf("enable read hints: %w", err)
+		}
 	}
 	// Detonate owns process-group cancellation and reaps the child before
 	// returning, so no ordinary descendants race the post-probe snapshot.

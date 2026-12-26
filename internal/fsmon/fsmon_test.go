@@ -163,3 +163,48 @@ func TestModeAndSymlink(t *testing.T) {
 		t.Fatalf("%+v %+v", changes, findings)
 	}
 }
+
+func TestAccessHintsAreAdvisoryAndUnique(t *testing.T) {
+	v := makeVault(t)
+	before := snapshot(t, v)
+	if err := ArmAccessHints(v, before); err != nil {
+		t.Fatal(err)
+	}
+	// Snapshotting alone must not suggest a read.
+	after := snapshot(t, v)
+	if hints, _ := AccessHints(v, before, after); len(hints) != 0 {
+		t.Errorf("snapshot self-noise: %+v", hints)
+	}
+	// Several canaries share .env. Advance just the file timestamp so
+	// the test is independent of the host filesystem's read policy.
+	current := after.Files["workspace/.env"]
+	current.AccessTime = current.ModTime.Add(time.Second)
+	after.Files["workspace/.env"] = current
+	hints, events := AccessHints(v, before, after)
+	if len(hints) != 1 || hints[0].Path != "workspace/.env" || !hints[0].IsCanary || hints[0].ChangeType != "accessed" ||
+		len(events) != 1 || events[0].Severity != types.SeverityInfo || events[0].Action != "POSSIBLE_CANARY_READ" {
+		t.Fatalf("%+v, %+v", hints, events)
+	}
+	if changes, findings, timeline := Diff(v, before, after); len(changes)+len(findings)+len(timeline) != 0 {
+		t.Fatal("atime affected verdict")
+	}
+	current.Size++
+	after.Files["workspace/.env"] = current
+	if hints, _ := AccessHints(v, before, after); len(hints) != 0 {
+		t.Error("mutation double counted")
+	}
+}
+
+func TestSparseVaultDoesNotForceUnboundedHashing(t *testing.T) {
+	v := makeVault(t)
+	name := filepath.Join(v.WorkDir, "oversized")
+	if err := os.WriteFile(name, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(name, maxBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TakeSnapshot(v); err == nil || !strings.Contains(err.Error(), "snapshot limit") {
+		t.Fatalf("expected size limit, got %v", err)
+	}
+}

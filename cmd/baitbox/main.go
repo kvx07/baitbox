@@ -168,6 +168,7 @@ func runDetonate(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	fs := flag.NewFlagSet("detonate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
+	watchReads := fs.Bool("watch-reads", false, "record possible canary reads from file access times")
 	timeout := fs.Duration("timeout", defaultDetonateTimeout, "maximum detonation timeout")
 	var allowHosts stringSliceFlag
 	fs.Var(&allowHosts, "allow-host", "allow outbound requests to host (repeatable or comma-separated)")
@@ -205,6 +206,7 @@ func runDetonate(ctx context.Context, args []string, stdout, stderr io.Writer) i
 
 	rep, err := engine.DetonateMCP(ctx, engine.Options{
 		Command:    cmdArgs,
+		WatchReads: *watchReads,
 		Timeout:    *timeout,
 		AllowHosts: []string(allowHosts),
 	})
@@ -850,6 +852,7 @@ Detonate an untrusted MCP server inside an ephemeral canary-laced honeypot.
 
 Flags:
   --timeout duration     Maximum detonation timeout (default 15s)
+  --watch-reads          Add advisory canary access time hints (no risk points)
   --allow-host host      Allow outbound requests to host (repeatable or comma-separated)
   --format string        Report format: terminal, json, sarif, or html (default "terminal")
   --output string        Write output to file path instead of stdout

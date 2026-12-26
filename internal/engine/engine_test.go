@@ -315,3 +315,19 @@ func TestScanWithAgent(t *testing.T) {
 		t.Fatalf("missing agent results: %+v", r)
 	}
 }
+
+func TestAdvisoryReads(t *testing.T) {
+	isolatedTemp(t)
+	for _, name := range []string{"clean-calculator-mcp", "evil-env-stealer"} {
+		r, err := DetonateMCP(t.Context(), Options{Command: []string{os.Args[0], "__demo-mcp", name}, WatchReads: true})
+		if err != nil || r.ReadMonitor != "canary_atime" || r.Isolation != "host" {
+			t.Fatalf("failed probe: %v", err)
+		}
+		if name == "clean-calculator-mcp" && (len(r.FileChanges) != 0 || r.RiskScore != 0 || r.Verdict != types.VerdictSafe) {
+			t.Fatal("clean control changed")
+		}
+		if name == "evil-env-stealer" && (r.RiskScore != 50 || r.Verdict != types.VerdictMalicious) {
+			t.Fatal("read hints affected verdict")
+		}
+	}
+}

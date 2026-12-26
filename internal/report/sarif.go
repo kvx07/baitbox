@@ -255,6 +255,12 @@ func renderSARIF(w io.Writer, r *types.Report) error {
 		},
 	}
 
+	if r.Isolation != "" {
+		run.Properties["isolation"] = r.Isolation
+	}
+	if r.ReadMonitor != "" {
+		run.Properties["readMonitor"] = r.ReadMonitor
+	}
 	if r.Comparison != nil {
 		run.Properties["comparison"] = r.Comparison
 	}

@@ -155,6 +155,8 @@ type Comparison struct {
 
 // Report is the complete forensic output of a baitbox detonation or scan.
 type Report struct {
+	Isolation     string          `json:"isolation,omitempty"`
+	ReadMonitor   string          `json:"readMonitor,omitempty"`
 	Assessment    *Assessment     `json:"assessment,omitempty"`
 	Comparison    *Comparison     `json:"comparison,omitempty"`
 	Incomplete    bool            `json:"incomplete,omitempty"`

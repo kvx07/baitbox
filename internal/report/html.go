@@ -32,6 +32,7 @@ type dashboard struct {
 }
 
 type htmlRun struct {
+	Isolation, ReadMonitor                         string
 	Index, Score, Canaries, ActivityCount, Omitted int
 	Name, Kind, Verdict, Summary                   string
 	Duration                                       int64
@@ -109,7 +110,7 @@ func projectRun(r *types.Report, index int, verbose bool) htmlRun {
 	slices.SortStableFunc(view.Findings, func(a, b types.Finding) int {
 		return severityRank(a.Severity) - severityRank(b.Severity)
 	})
-	run := htmlRun{Index: index, Name: visibleText(r.TargetName), Kind: strings.ToUpper(string(r.TargetKind)),
+	run := htmlRun{Isolation: r.Isolation, ReadMonitor: r.ReadMonitor, Index: index, Name: visibleText(r.TargetName), Kind: strings.ToUpper(string(r.TargetKind)),
 		Verdict: string(r.Verdict), Summary: visibleText(r.Summary), Score: clampScore(r.RiskScore), Duration: r.DurationMs,
 		Assessment: view.Assessment, Coverage: r.Coverage, Comparison: r.Comparison, Canaries: r.CanariesCount, ActivityCount: len(r.Timeline)}
 	if r.Incomplete || run.Verdict == "" {
@@ -133,7 +134,7 @@ func projectRun(r *types.Report, index int, verbose bool) htmlRun {
 		}
 		detail := ""
 		switch e.Action {
-		case "SCAN_FILE", "SUPPRESSION_SUMMARY", "PLANT_CANARY", "MCP_TOOLS_LIST", "MCP_TOOL_CALL", "ISOLATION":
+		case "SCAN_FILE", "SUPPRESSION_SUMMARY", "PLANT_CANARY", "MCP_TOOLS_LIST", "MCP_TOOL_CALL", "ISOLATION", "POSSIBLE_CANARY_READ":
 			detail = visibleText(e.Detail)
 		}
 		elapsed := "—"
@@ -153,6 +154,9 @@ func projectRun(r *types.Report, index int, verbose bool) htmlRun {
 		run.Connections = append(run.Connections, htmlConnection{visibleText(host), visibleText(n.Method), n.Blocked, len(n.LeakedCanaries)})
 	}
 	for _, f := range r.FileChanges {
+		if f.ChangeType == "accessed" {
+			f.ChangeType = "Possible read"
+		}
 		run.Files = append(run.Files, types.FileChange{Path: visibleText(f.Path), ChangeType: f.ChangeType, IsCanary: f.IsCanary, IsPersistence: f.IsPersistence})
 	}
 	return run

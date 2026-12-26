@@ -144,6 +144,12 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 	}
 	fmt.Fprintf(&sb, "  Target           : %s\n", s.paint("1;37", targetName))
 	fmt.Fprintf(&sb, "  Kind             : %s\n", kind)
+	if r.Isolation != "" {
+		fmt.Fprintf(&sb, "  Isolation        : %s\n", r.Isolation)
+	}
+	if r.ReadMonitor != "" {
+		fmt.Fprintf(&sb, "  Read hints       : %s (advisory)\n", r.ReadMonitor)
+	}
 	if r.TargetCommand != "" {
 		fmt.Fprintf(&sb, "  Command          : %s\n", r.TargetCommand)
 	}
@@ -294,9 +300,16 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 
 	// Filesystem mutations (only if any were recorded).
 	if len(r.FileChanges) > 0 {
-		fmt.Fprintf(&sb, "%s (%d)\n", s.paint("1;37", "FILESYSTEM MUTATIONS"), len(r.FileChanges))
+		heading := "FILESYSTEM MUTATIONS"
+		if r.ReadMonitor != "" {
+			heading = "FILESYSTEM ACTIVITY"
+		}
+		fmt.Fprintf(&sb, "%s (%d)\n", s.paint("1;37", heading), len(r.FileChanges))
 		for _, fc := range r.FileChanges {
 			changeType := fc.ChangeType
+			if changeType == "accessed" {
+				changeType = "possible read"
+			}
 			if changeType == "" {
 				changeType = "changed"
 			}
