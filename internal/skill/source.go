@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/kvx07/baitbox/internal/scanner"
 	"github.com/kvx07/baitbox/pkg/types"
 )
 
@@ -20,6 +19,8 @@ type sourceView struct {
 	starts          []int
 	fenceLine       int
 	physicalEnds    []int
+	syntax          blockSyntax
+	resolved        bool // content differs from original after import aliases
 }
 
 func newSource(ctx context.Context, content, location, ext string, fenceLine int) *sourceView {
@@ -45,6 +46,7 @@ func newSource(ctx context.Context, content, location, ext string, fenceLine int
 	src.lines = src.original
 	if src.content != content {
 		src.lines = strings.Split(src.content, "\n")
+		src.resolved = true
 	}
 	src.starts = make([]int, len(src.lines))
 	pos := 0
@@ -77,11 +79,8 @@ func (s *sourceView) physical(first, last int) (int, int) {
 // Older scanner implementations return only the matched string. Check its
 // bounded surrounding context, including wrapped defensive quotes, without
 // ever scanning the entire prefix or rechecking identical contexts.
-func fallbackInstruction(ctx context.Context, content, location string, fenced bool, f types.Finding, pos int) int {
-	scan := scanner.ScanStaticText
-	if fenced {
-		scan = scanner.ScanStaticCode
-	}
+func fallbackInstruction(ctx context.Context, content, location string, syn blockSyntax, f types.Finding, pos int) int {
+	scan := syn.scanner()
 	needle := f.Evidence
 	seen := make(map[string]bool)
 	for pos >= 0 {
@@ -169,7 +168,7 @@ func (s *sourceView) span(ctx context.Context, content string, f *types.Finding)
 			return sourceSpan{}, false
 		}
 		if (f.RuleID == "BB-PI-001" || f.RuleID == "BB-MCP-002") && strings.Contains(content[off+len(needle):], needle) {
-			off = fallbackInstruction(ctx, content, s.location, s.fenceLine > 0, *f, off)
+			off = fallbackInstruction(ctx, content, s.location, s.syntax, *f, off)
 			if off < 0 {
 				return sourceSpan{}, false
 			}

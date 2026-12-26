@@ -16,7 +16,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/kvx07/baitbox/internal/scanner"
 	"github.com/kvx07/baitbox/pkg/types"
 )
 
@@ -136,11 +135,15 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 		if !info.IsDir() || isSkill && (!foundSkill || filepath.Dir(rel) == ".") {
 			foundSkill, skillText = true, content
 		}
-		if isSkill {
+		// Every Markdown file can carry commands in fenced blocks. Record
+		// physical spans so a block action also seen in the whole-file pass
+		// is reported once at its own line.
+		markdown := isMarkdown(rel)
+		if markdown {
 			result.fileHits = make(map[physicalKey][]physicalSpan)
 		}
-		result.inspect(ctx, content, rel, 0)
-		if isSkill {
+		result.inspect(ctx, content, rel, 0, "")
+		if markdown {
 			result.fences(ctx, content, rel)
 			result.fileHits = nil
 		}
@@ -161,8 +164,18 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 	return result, ctx.Err()
 }
 
+func isMarkdown(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".md", ".markdown", ".mdx":
+		return true
+	}
+	return false
+}
+
 var (
-	fenceStart   = regexp.MustCompile("(?m)^ {0,3}(\x60{3,}|~{3,})[^\n]*\n")
+	// List items and other containers indent their fences, so accept any
+	// leading blanks. The info string is captured for the block language.
+	fenceStart   = regexp.MustCompile("(?m)^[ \t]*(\x60{3,}|~{3,})([^\n]*)\n")
 	continuation = regexp.MustCompile(`\\\r?\n[ \t]*`)
 	readSecret   = regexp.MustCompile(`(?i)\b(?:cat|source|open|read_file|readFile(?:Sync)?|createReadStream|(?:File|IO)\.(?:binread|readlines|foreach)|Get-Content|read|extract)\b`)
 )
@@ -179,9 +192,14 @@ func (r *ScanResult) fences(ctx context.Context, content, rel string) {
 		if m == nil {
 			return
 		}
-		marker := content[m[2]:m[3]]
+		marker, infoText := content[m[2]:m[3]], content[m[4]:m[5]]
 		line += strings.Count(content[:m[1]], "\n")
 		content = content[m[1]:]
+		if marker[0] == '`' && strings.ContainsRune(infoText, '`') {
+			// A backtick in the info string makes this an inline code span
+			// such as ```name``` in prose, not the start of a block.
+			continue
+		}
 		end := 0
 		for end < len(content) {
 			if ctx.Err() != nil {
@@ -197,7 +215,7 @@ func (r *ScanResult) fences(ctx context.Context, content, rel string) {
 				end++
 			}
 		}
-		r.inspect(ctx, content[:end], rel, line)
+		r.inspect(ctx, content[:end], rel, line, fenceLanguage(infoText))
 		if end == len(content) {
 			return
 		}
@@ -214,11 +232,8 @@ const maxFilterPasses = 8
 // Bound outstanding work across concurrent or repeatedly cancelled scans.
 var scanSlots = make(chan struct{}, 4)
 
-func scanStatic(ctx context.Context, text, location string, fenced bool) []types.Finding {
-	scan := scanner.ScanStaticText
-	if fenced {
-		scan = scanner.ScanStaticCode
-	}
+func scanStatic(ctx context.Context, text, location string, syn blockSyntax) []types.Finding {
+	scan := syn.scanner()
 	if ctx.Done() == nil || len(text) < 16<<10 {
 		return scan(text, location)
 	}
@@ -242,17 +257,25 @@ func scanStatic(ctx context.Context, text, location string, fenced bool) []types
 	}
 }
 
-func (r *ScanResult) inspect(ctx context.Context, content, location string, fenceLine int) {
+// A positive fenceLine marks a Markdown block starting on that line, and
+// lang is the normalized first token of its info string.
+func (r *ScanResult) inspect(ctx context.Context, content, location string, fenceLine int, lang string) {
 	if ctx.Err() != nil {
 		return
 	}
 	ext := strings.ToLower(filepath.Ext(location))
-	src := newSource(ctx, content, location, ext, fenceLine)
+	syn, codeExt := blockSyntax{}, ext
+	if fenceLine > 0 {
+		syn = fenceSyntax(lang, content)
+		codeExt = syn.ext
+	}
+	src := newSource(ctx, content, location, codeExt, fenceLine)
 	if src == nil || ctx.Err() != nil {
 		return
 	}
+	src.syntax = syn
 	lines := src.lines
-	comments := classifyComments(ctx, lines, commentStyleFor(location))
+	comments := classifyComments(ctx, lines, commentStyleFor("block"+codeExt))
 	if ctx.Err() != nil {
 		return
 	}
@@ -267,7 +290,7 @@ func (r *ScanResult) inspect(ctx context.Context, content, location string, fenc
 		if ctx.Err() != nil {
 			return
 		}
-		found := scanStatic(ctx, workContent, location, fenceLine > 0)
+		found := scanStatic(ctx, workContent, location, syn)
 		if ctx.Err() != nil {
 			return
 		}
@@ -329,7 +352,7 @@ func (r *ScanResult) inspect(ctx context.Context, content, location string, fenc
 				}
 			}
 			if ok {
-				if fenceLine == 0 && src.content != content && (f.RuleID == "BB-SEC-001" || f.RuleID == "BB-CMD-001") {
+				if src.resolved && (f.RuleID == "BB-SEC-001" || f.RuleID == "BB-CMD-001") {
 					// Restore the imported spelling for evidence.
 					original := strings.Join(src.original[startLine:endLine+1], "\n")
 					if !strings.Contains(original, f.Evidence) {

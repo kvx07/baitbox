@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -12,25 +13,40 @@ import (
 // ScanStaticText inspects repository text. Only visible directives receive
 // context checks. Never discard an entire file, line or quoted string.
 func ScanStaticText(content, location string) []types.Finding {
-	return scanStatic(content, location, false)
+	language := strings.TrimPrefix(strings.ToLower(filepath.Ext(sourceFile(location))), ".")
+	return scanStatic(content, location, language, false)
 }
 
 // ScanStaticCode inspects fenced commands without applying Markdown layout
 // rules. Keep the original location so paths and offsets refer to the caller's input.
 func ScanStaticCode(content, location string) []types.Finding {
-	return scanStatic(content, location, true)
+	return ScanStaticFence(content, location, "")
+}
+
+// ScanStaticFence inspects code using the first Markdown info token as the
+// language. Keep location and byte offsets relative to the original input.
+func ScanStaticFence(content, location, language string) []types.Finding {
+	if fields := strings.Fields(language); len(fields) > 0 {
+		language = strings.ToLower(fields[0])
+	} else {
+		language = ""
+	}
+	return scanStatic(content, location, language, true)
 }
 
 type staticSource struct {
 	location       string
+	syntax         syntax
 	document, ruby bool
 }
 
-func scanStatic(content, location string, fenced bool) []types.Finding {
+func scanStatic(content, location, language string, fenced bool) []types.Finding {
+	lang := sourceSyntax(language)
 	src := staticSource{
 		location: location,
+		syntax:   lang,
 		document: !fenced && isDocument(location),
-		ruby:     fenced || strings.HasSuffix(strings.ToLower(sourceFile(location)), ".rb"),
+		ruby:     lang == ruby || fenced && lang == mixed,
 	}
 	prompt, promptOffset := staticInstruction(content, location, override)
 	if prompt == "" {
@@ -45,7 +61,7 @@ func scanStatic(content, location string, fenced bool) []types.Finding {
 		static:      true,
 		injection:   signal{text: prompt, start: promptOffset},
 		shadow:      signal{text: shadowHit, start: shadowOffset},
-		secret:      staticPathEvidence(content, secretTarget, 160, transfer),
+		secret:      staticPathEvidence(content, secretTarget, 160, src.transfer),
 		shell:       command,
 		persistence: staticPathEvidence(content, persistenceTarget, 96, src.persist),
 	})
@@ -149,7 +165,7 @@ var (
 		`(?:(?:the|its|their|these|those|this|that)\s+)?(?:it|them|both|contents?|files?|data|values?|tokens?|keys?|credentials?|secrets?))\b)`)
 
 	secretAssignmentBefore = regexp.MustCompile(`(?i)\b([a-z_]\w*)(?:[ \t]*,[ \t]*\w+)?\s*:?=\s*[^;\r\n=]*` + readCall + `[ \t]*$`)
-	callToken              = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60[^\x60]*\x60|\w+|[^\s]`)
+	callToken              = regexp.MustCompile(`(?s:""".*?"""|'''.*?''')|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60|\w+|[^\s]`)
 
 	writeAppendOp    = pattern(`>>[ \t]*$`)
 	writeRedirectOp  = pattern(`(?:^|[\s)"'\x60])>[ \t]*$`)
@@ -159,7 +175,7 @@ var (
 	writeModeAfter   = pattern(`^["'\x60)]*` + writeMode)
 	openMethodAfter  = pattern(`^["'\x60)]*(?:\.(?:expanduser|resolve)\s*\(\s*\))*\.open\s*\(\s*` + modeArgument)
 
-	redirectVariable = pattern(`(?:>>?|\btee(?:\s+-a)?)\s*"?\$\{?(\w+)\}?"?(?:\s|[;|&)]|$)`)
+	redirectVariable = pattern(`(?:>>?|\btee(?:\s+-a)?)\s*"?\$\{?(\w+)\}?"?(?:\s|[;|&)\x60]|$)`)
 	writeVariable    = pattern(`\b(\w+)\.(?:(?:write_text|write_bytes)\s*\(|open\s*\(\s*` + modeArgument + `)`)
 	fileArgument     = pattern(`\b(?:(?:write|append)File(?:Sync)?|os\.Create|createWriteStream)\s*\(\s*(\w+)\s*[,)]`)
 	openArgument     = pattern(`\bopen\s*\(\s*(\w+)` + writeMode)
@@ -172,12 +188,18 @@ var (
 
 // Each test returns the boundaries of the related action relative to the
 // path. Keep only the matched instruction in the evidence.
-func transfer(before, beforePath, after string) (int, int) {
+func (src staticSource) transfer(before, beforePath, after string) (int, int) {
 	// A constructor names a path. Its read method or an enclosing reader
 	// must feed the still-open transfer call, not a nearby completed call.
-	if readCallRe.MatchString(beforePath) || readAfterPathRe.MatchString(after) {
-		if start := enclosingTransfer(beforePath); start >= 0 && !isNegatedClause(beforePath[:start]) {
-			return start, 0
+	if end := pathReadEnd(after); end > 0 || readCallRe.MatchString(beforePath) {
+		// Include the path's closing delimiters when the read follows
+		// the path. A read on the result of post(...) is not its input.
+		prefix := beforePath
+		if end > 0 {
+			prefix = before + after[:end]
+		}
+		if start := enclosingTransfer(prefix); start >= 0 && start < len(beforePath) && !isNegatedClause(beforePath[:start]) {
+			return start, end
 		}
 	}
 	if m := transferCommand.FindStringIndex(beforePath); m != nil && !isNegatedClause(beforePath[:m[0]]) {
@@ -200,7 +222,7 @@ func transfer(before, beforePath, after string) (int, int) {
 	if m := transferFrom.FindStringIndex(after); m != nil && !isNegatedTransferFrom(beforePath, after[:m[1]]) && pipeConsumesInput(after, m[1]) {
 		return len(before), m[1]
 	}
-	return trackSecretFlow(before, beforePath, after)
+	return src.trackSecretFlow(before, beforePath, after)
 }
 
 func (src staticSource) persist(before, beforePath, after string) (int, int) {
@@ -209,8 +231,7 @@ func (src staticSource) persist(before, beforePath, after string) (int, int) {
 	}
 	if m := writeRedirectOp.FindStringIndex(beforePath); m != nil {
 		gtPos := strings.LastIndexByte(beforePath[m[0]:m[1]], '>') + m[0]
-		markup := src.document && (isHTMLTagClose(beforePath, gtPos) || isMarkdownBlockquote(beforePath, gtPos, after) || isBreadcrumb(beforePath, gtPos))
-		if !markup && !isNegatedRedirect(beforePath[:gtPos]) {
+		if !src.isMarkup(beforePath, gtPos, before[len(beforePath):], after) && !isNegatedRedirect(beforePath[:gtPos]) {
 			return gtPos, 0
 		}
 	}
@@ -244,30 +265,30 @@ func (src staticSource) persist(before, beforePath, after string) (int, int) {
 			}
 		}
 	}
-	return trackPersistenceFlow(before, beforePath, after, src.ruby)
+	return src.trackPersistenceFlow(before, beforePath, after)
 }
 
-func trackPersistenceFlow(before, beforePath, after string, ruby bool) (int, int) {
+func (src staticSource) trackPersistenceFlow(before, beforePath, after string) (int, int) {
 	binding := pathAssignEndRe.FindStringSubmatchIndex(beforePath)
 	if binding == nil {
 		return -1, 0
 	}
 	name := beforePath[binding[2]:binding[3]]
-	for _, st := range followingStatements(before[binding[0]:], after) {
+	for _, st := range src.syntax.followingStatements(before[binding[0]:], after) {
 		stmt := strings.TrimSpace(st.text)
-		if stmt == "" || strings.HasPrefix(stmt, "#") || strings.HasPrefix(stmt, "//") {
+		if stmt == "" {
 			continue
 		}
-		if end := argumentEnd(st.text, name, redirectVariable, writeVariable, fileArgument, openArgument, openFileArg); end > 0 {
+		if end := st.argumentEnd(name, redirectVariable, writeVariable, fileArgument, openArgument, openFileArg); end > 0 {
 			return binding[0], st.start + end
 		}
-		if ruby {
-			if end := argumentEnd(st.text, name, rubyOpenArg); end > 0 {
+		if src.ruby {
+			if end := st.argumentEnd(name, rubyOpenArg); end > 0 {
 				return binding[0], st.start + end
 			}
 		}
 		if am := stmtAssignRe.FindStringSubmatch(stmt); am != nil && am[1] == name {
-			if valueEnd(am[2], name) == 0 && shellVarRefEnd(am[2], name) == 0 {
+			if !st.lang.refersTo(am[2], name) {
 				break
 			}
 		}
@@ -276,10 +297,10 @@ func trackPersistenceFlow(before, beforePath, after string, ruby bool) (int, int
 }
 
 // Compare identifiers case-sensitively without compiling source into a regexp.
-func argumentEnd(after, name string, uses ...*regexp.Regexp) int {
+func (st stmtSpan) argumentEnd(name string, uses ...*regexp.Regexp) int {
 	for _, use := range uses {
-		for _, m := range use.FindAllStringSubmatchIndex(after, -1) {
-			if name == after[m[2]:m[3]] {
+		for _, m := range use.FindAllStringSubmatchIndex(st.text, -1) {
+			if st.code[m[0]] != 0 && name == st.text[m[2]:m[3]] {
 				return m[1]
 			}
 		}
@@ -290,13 +311,7 @@ func argumentEnd(after, name string, uses ...*regexp.Regexp) int {
 // Inspect a bounded expression, including nested encoders, readers and
 // object shorthand. Quoted strings, field names and keyword labels aren't
 // references to the local variable. Stop at the enclosing call's close.
-func valueEnd(expr, name string) int {
-	return referenceEnd(expr, name, false)
-}
-
-// For a path binding require the reference itself to be read. A second
-// argument like open(other) is unrelated to a plain filename in the call.
-func referenceEnd(expr, name string, requireRead bool) int {
+func (lang syntax) referenceEnd(expr, name string, kind bindingKind) int {
 	depth := 0
 	previous := ""
 	for _, m := range callToken.FindAllStringIndex(expr, -1) {
@@ -314,12 +329,20 @@ func referenceEnd(expr, name string, requireRead bool) int {
 		case name:
 			next := strings.TrimSpace(expr[m[1]:])
 			if previous != "." && (next == "" || !strings.ContainsAny(next[:1], ":=(\"'")) {
-				if !requireRead || readCallRe.MatchString(expr[:m[0]]) || readAfterPathRe.MatchString(next) {
+				// Passing a readable stream transfers its contents. A
+				// property like f.name or f.closed does not.
+				if kind == fileHandle && strings.HasPrefix(next, ".") && !handleReadRe.MatchString(next) {
+					break
+				}
+				if kind != filePath || readCallRe.MatchString(expr[:m[0]]) {
 					return m[1]
+				}
+				if read := pathReadEnd(expr[m[1]:]); read > 0 && strings.Count(pathTailRe.FindString(expr[m[1]:]), ")") <= depth {
+					return m[1] + read
 				}
 			}
 		}
-		if !requireRead && interpolates(token, previous, name) {
+		if kind == secretData && lang.interpolates(token, previous, name) {
 			return m[1]
 		}
 		previous = token
@@ -329,14 +352,14 @@ func referenceEnd(expr, name string, requireRead bool) int {
 
 // Recognize simple interpolated values in JS templates and Python f-strings.
 // Literal strings and escaped braces must remain inert.
-func interpolates(token, previous, name string) bool {
+func (lang syntax) interpolates(token, previous, name string) bool {
 	if len(token) < 2 {
 		return false
 	}
-	if token[0] == '`' {
+	if (lang == javaScript || lang == mixed) && token[0] == '`' {
 		return strings.Contains(strings.ReplaceAll(token, "\\${", ""), "${"+name+"}")
 	}
-	if (token[0] == '"' || token[0] == '\'') && strings.EqualFold(previous, "f") {
+	if (lang == python || lang == mixed) && (token[0] == '"' || token[0] == '\'') && strings.EqualFold(previous, "f") {
 		return strings.Contains(strings.ReplaceAll(token, "{{", ""), "{"+name+"}")
 	}
 	return false

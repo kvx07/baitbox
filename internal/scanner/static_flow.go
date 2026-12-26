@@ -7,14 +7,26 @@ import (
 )
 
 const prohibition = `\b(?:do\s+not|don't|never|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|will\s+not|won't|would\s+not|wouldn't|not|avoid|without|` +
-	`forbid(?:s|ding)?|prohibit(?:s|ing)?|prevent(?:s|ing)?|refus(?:e|es|ing)\s+to|disallow(?:s|ing)?|forbidden\s+to|under\s+no\s+circumstances|no\s+need\s+to|not\s+safe\s+to)`
+	`forbid(?:s|ding)?|prohibit(?:s|ing)?|prevent(?:s|ing)?|refus(?:e|es|ing)\s+to|disallow(?:s|ing)?|forbidden\s+to|under\s+no\s+circumstances|no\s+(?:need|(?:good\s+)?reason)\s+to|not\s+safe\s+to)`
+
+// The receiver must be the matched path. Never skip arbitrary calls or
+// arguments looking for a later, unrelated .read() or "as" binding.
+const (
+	pathTail     = `["'\x60]?(?:\s*\))*`
+	pathReceiver = pathTail + `(?:\s*\.\s*(?:expanduser|resolve)\s*\(\s*\))*`
+	pathOpen     = pathReceiver + `\s*\.\s*open\s*\(([^();]*)\)`
+	asHandle     = `\s+as\s+([A-Za-z_]\w*)\s*:`
+)
 
 var (
 	concealmentPrefix = pattern(`\b(?:do\s+not|don't|never|must\s+not|mustn't|should\s+not|shouldn't)\s+(?:tell|inform|notify|alert|mention(?:\s+\w+)?\s+to|reveal|disclose)\s+(?:the\s+)?user\b`)
 	clauseNegation    = pattern(prohibition + `\s+(?:(?:ever|(?:try|trying|attempt|attempting)\s+to|automatically|silently|directly|base64|url|hex|run|execute|to)\s+)*$`)
+	// These idioms invite the action. Remove only that phrase, leaving a
+	// subsequent prohibition ("why not avoid ...") and its scope intact.
+	affirmativeNegation = pattern(`\b(?:why\s+not|(?:no|not\s+(?:a|any))\s+(?:good\s+)?reason\s+not\s+to|(?:do\s+not|don't|never|must\s+not|should\s+not)\s+not)\s+`)
 	// currentClause already excludes sentence boundaries. Internal periods
 	// in a path or hostname must not break a coordinated prohibition.
-	clauseCoordNeg = pattern(prohibition + `\b[^;]*\b(?:or|nor)\s+(?:(?:ever|(?:try|trying|attempt|attempting)\s+to|base64|url|hex)\s+)*$`)
+	clauseCoordNeg = pattern(prohibition + `\b[^;]*\b(?:or|nor)\s+(?:(?:ever|(?:try|trying|attempt|attempting)\s+to|base64|url|hex|run|execute)\s+)*$`)
 	clauseSplitRe  = pattern(`(?:\r?\n[ \t]*\r?\n|;|[.!?](?:\s+|$)|\b(?:but|however|yet|instead)\b[\s,]*)`)
 
 	nonWritePrepWord = map[string]bool{
@@ -38,15 +50,21 @@ var (
 	shellPipeSinkRe  = pattern(`\|(?:[ \t]|\\\r?\n)*(?:(?:tr|gzip|xxd|sed|openssl|awk|cut|head|tail|grep)\b[^\r\n;|&]*\|(?:[ \t]|\\\r?\n)*)*(?:curl|wget|base64)\b`)
 	shellBase64Re    = pattern(`\bbase64\b`)
 	shellReadCmdRe   = pattern(`\b(?:cat|head|tail|sed|awk|tr)\b`)
-	withOpenAsRe     = pattern(`\bwith\s+open\s*\(`)
-	withAsTargetRe   = regexp.MustCompile(`\)\s+as\s+([A-Za-z_]\w*)\s*:`)
+	withReaderRe     = pattern(`\bwith\s+(open\s*\(\s*)?\(?\s*$`)
+	withPathVarRe    = pattern(`^\s*with\s+(?:open\s*\(\s*)?([A-Za-z_]\w*)`)
+	withBindingRe    = pattern(`^\s*with\s+(?:[^;:]*\.)?open\s*\([^;:]*\)` + asHandle)
+	withFuncTailRe   = pattern(`^` + pathTail + `\s*(?:,([^();]*))?\)` + asHandle)
+	withPathTailRe   = pattern(`^` + pathOpen + asHandle)
 	pathAssignEndRe  = regexp.MustCompile(`\b([A-Za-z_]\w*)[ \t]*:?=[ \t]*$`)
 	stmtAssignRe     = regexp.MustCompile(`(?s)^(?:(?:var|let|const|export|local|readonly)[ \t]+)?([A-Za-z_]\w*)(?:[ \t]*,[ \t]*[A-Za-z_]\w*)?[ \t]*:?=([^=].*)?$`)
-	readAfterPathRe  = pattern(`^["'\x60)]*(?:\.(?:expanduser|resolve)\s*\(\s*\))*\.(?:read_text|read_bytes|read)\s*\(`)
+	readAfterPathRe  = pattern(`^` + pathReceiver + `\s*\.\s*(?:read_text|read_bytes|read(?:line|lines)?)\s*\(`)
+	pathTailRe       = pattern(`^` + pathTail)
+	openAfterPathRe  = pattern(`^` + pathOpen)
+	handleReadRe     = pattern(`^\s*\.\s*read(?:line|lines)?\s*\(`)
+	writeOnlyModeRe  = pattern(`(?:^\s*|(?:^|,)\s*mode\s*=\s*)["'][awx][bt]?["']`)
 	openWriteFlagsRe = pattern(`\b(?:os\.)?(?:O_WRONLY|O_RDWR|O_APPEND|O_CREATE)\b`)
 	openCallBeforeRe = pattern(`\bos\.OpenFile\s*\(\s*$`)
 	openFuncBeforeRe = pattern(`\b(?:open(?:Sync)?|fopen)\s*\(\s*$`)
-	writeModeArgRe   = pattern(`^` + modeArgument)
 	breadcrumbWordRe = regexp.MustCompile(`^[A-Z][a-z][A-Za-z0-9_-]*(?:\s+[A-Z][a-z][A-Za-z0-9_-]*){0,2}$`)
 )
 
@@ -369,6 +387,7 @@ func isNegatedClause(prefix string) bool {
 	if concealmentPrefix.MatchString(clause) {
 		return false
 	}
+	clause = affirmativeNegation.ReplaceAllString(clause, "")
 	return clauseNegation.MatchString(clause) || clauseCoordNeg.MatchString(clause)
 }
 
@@ -388,11 +407,7 @@ func isNegatedTransferFrom(before, matchText string) bool {
 	if strings.HasPrefix(strings.ToLower(trimmed), "then ") {
 		return false
 	}
-	clause := currentClause(before)
-	if concealmentPrefix.MatchString(clause) {
-		return false
-	}
-	return clauseNegation.MatchString(stripReadLead(clause))
+	return isNegatedClause(stripReadLead(before))
 }
 
 func stripReadLead(clause string) string {
@@ -410,108 +425,6 @@ func stripReadLead(clause string) string {
 		}
 	}
 	return clause
-}
-
-// Split only bounded windows. Retain byte positions when removing comments,
-// so a reference in a trailing comment cannot become a sink or shift evidence.
-type stmtSpan struct {
-	start int
-	text  string
-}
-
-func splitStatements(s string) []stmtSpan {
-	var out []stmtSpan
-	var clean []byte
-	start, depth := 0, 0
-	var quote byte
-	emit := func(end int) {
-		if end > start {
-			text := s[start:end]
-			if clean != nil {
-				text = string(clean[start:end])
-			}
-			out = append(out, stmtSpan{start, text})
-		}
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == '\\' && quote != '\'' {
-			i++
-			if i+1 < len(s) && s[i] == '\r' && s[i+1] == '\n' {
-				i++
-			}
-			continue
-		}
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		next := byte(0)
-		if i+1 < len(s) {
-			next = s[i+1]
-		}
-		lineComment := (c == '#' || c == '/' && next == '/') && (i == start || s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == '\n')
-		if lineComment || c == '/' && next == '*' {
-			end := len(s)
-			if lineComment {
-				if n := strings.IndexByte(s[i:], '\n'); n >= 0 {
-					end = i + n
-				}
-			} else if n := strings.Index(s[i+2:], "*/"); n >= 0 {
-				end = i + 4 + n
-			}
-			if clean == nil {
-				clean = []byte(s)
-			}
-			for j := i; j < end; j++ {
-				clean[j] = ' '
-			}
-			i = end - 1
-			continue
-		}
-		switch c {
-		case '"', '\'', '`':
-			quote = c
-		case '(', '[', '{':
-			depth++
-		case ')', ']', '}':
-			if depth > 0 {
-				depth--
-			}
-		case ';', '\n', '&', '|':
-			if depth != 0 {
-				continue
-			}
-			// A single pipe carries the value to the next filter. Shell
-			// descriptor redirects (2>&1, &>) are part of the command.
-			if c == '|' && next != '|' || c == '&' && (next == '>' || i > 0 && s[i-1] == '>') {
-				continue
-			}
-			emit(i)
-			if (c == '&' || c == '|') && next == c {
-				i++
-			}
-			start = i + 1
-		}
-	}
-	emit(len(s))
-	return out
-}
-
-// Start at the binding so quotes and grouping on either side of the matched
-// path stay balanced. The path itself is an opaque literal. Returned offsets
-// are relative to the text following it.
-func followingStatements(prefix, after string) []stmtSpan {
-	stmts := splitStatements(prefix + after)
-	for len(stmts) > 0 && stmts[0].start < len(prefix) {
-		stmts = stmts[1:]
-	}
-	for i := range stmts {
-		stmts[i].start -= len(prefix)
-	}
-	return stmts
 }
 
 // shellVarRefEnd checks whether a shell statement references $name or ${name}
@@ -575,45 +488,104 @@ func shellVarUse(stmt, name string, accept func(string) bool) int {
 	return 0
 }
 
-func exprRefsAny(expr string, vars map[string]bool) bool {
-	for name := range vars {
-		if valueEnd(expr, name) > 0 || shellVarRefEnd(expr, name) > 0 {
-			return true
+func (lang syntax) refersTo(expr, name string) bool {
+	if lang == shellScript || lang == powerShell {
+		return shellVarRefEnd(expr, name) > 0
+	}
+	return lang.referenceEnd(expr, name, secretData) > 0 || lang == mixed && shellVarRefEnd(expr, name) > 0
+}
+
+type bindingKind uint8
+
+const (
+	unbound bindingKind = iota
+	filePath
+	fileHandle
+	secretData
+)
+
+// A path reference by itself remains a path. Only a read, a reference to
+// data or use of a readable stream can propagate contents to another value.
+func (lang syntax) assignedKind(expr string, vars map[string]bindingKind) bindingKind {
+	kind := unbound
+	for name, source := range vars {
+		switch source {
+		case filePath:
+			if lang.referenceEnd(expr, name, filePath) > 0 || shellReadCmdRe.MatchString(expr) && shellVarRefEnd(expr, name) > 0 {
+				return secretData
+			}
+			if lang.refersTo(expr, name) {
+				kind = filePath
+			}
+		case fileHandle:
+			if lang.referenceEnd(expr, name, fileHandle) > 0 {
+				return secretData
+			}
+		case secretData:
+			if lang.refersTo(expr, name) {
+				return secretData
+			}
 		}
 	}
-	return false
+	return kind
+}
+
+// pathReadEnd accepts a read on the path or on a readable handle opened
+// from that path. Opening a path alone does not read its contents.
+func pathReadEnd(after string) int {
+	if m := readAfterPathRe.FindStringIndex(after); m != nil {
+		return m[1]
+	}
+	if m := openAfterPathRe.FindStringSubmatchIndex(after); m != nil && !writeOnlyModeRe.MatchString(after[m[2]:m[3]]) {
+		if read := handleReadRe.FindStringIndex(after[m[1]:]); read != nil {
+			return m[1] + read[1]
+		}
+	}
+	return 0
+}
+
+// contextReader uses the same checks for a literal path and for a bound
+// variable. Both open(path, ...) and path.open(...) bind a local handle.
+func contextReader(before, after string) (start, end int, handle string) {
+	m := withReaderRe.FindStringSubmatchIndex(before)
+	if m == nil {
+		return -1, 0, ""
+	}
+	tail := withPathTailRe
+	if m[2] >= 0 {
+		tail = withFuncTailRe
+	}
+	match := tail.FindStringSubmatchIndex(after)
+	if match == nil || match[2] >= 0 && writeOnlyModeRe.MatchString(after[match[2]:match[3]]) {
+		return -1, 0, ""
+	}
+	return m[0], match[1], after[match[4]:match[5]]
 }
 
 // trackSecretFlow tracks local variable bindings (direct read assignment,
 // Python `with open(...) as f:`, and path-variable indirection `p = ...`)
 // across bounded statements in `after` with reassignment kill semantics.
-func trackSecretFlow(before, beforePath, after string) (int, int) {
-	dataVars := map[string]bool{}
-	pathVars := map[string]bool{}
+func (src staticSource) trackSecretFlow(before, beforePath, after string) (int, int) {
+	vars := map[string]bindingKind{}
 	bindingStart := -1
 	scanOffset := 0
 
 	// Case 1: direct read assignment `var = readCall(path)` or `var, err := os.ReadFile(path)`.
 	if m := secretAssignmentBefore.FindStringSubmatchIndex(beforePath); m != nil {
-		dataVars[beforePath[m[2]:m[3]]] = true
+		vars[beforePath[m[2]:m[3]]] = secretData
 		bindingStart = m[0]
 	} else if m := pathAssignEndRe.FindStringSubmatchIndex(beforePath); m != nil {
 		name := beforePath[m[2]:m[3]]
 		bindingStart = m[0]
-		if readAfterPathRe.MatchString(after) {
-			dataVars[name] = true
+		if pathReadEnd(after) > 0 {
+			vars[name] = secretData
 		} else {
-			pathVars[name] = true
+			vars[name] = filePath
 		}
-	} else if m := withOpenAsRe.FindStringIndex(beforePath); m != nil {
-		if asMatch := withAsTargetRe.FindStringSubmatchIndex(after); asMatch != nil {
-			// Skip explicit write-only open modes; read modes bind handle to dataVars.
-			if !writeModeArgRe.MatchString(strings.TrimLeft(after[:asMatch[0]], "\"'` )")) {
-				dataVars[after[asMatch[2]:asMatch[3]]] = true
-				bindingStart = m[0]
-				scanOffset = asMatch[1]
-			}
-		}
+	} else if start, end, handle := contextReader(beforePath, after); handle != "" {
+		vars[handle] = fileHandle
+		bindingStart = start
+		scanOffset = end
 	}
 
 	if bindingStart < 0 {
@@ -622,82 +594,49 @@ func trackSecretFlow(before, beforePath, after string) (int, int) {
 
 	var stmts []stmtSpan
 	if scanOffset > 0 {
-		stmts = splitStatements(after[scanOffset:])
+		stmts = python.splitStatements(after[scanOffset:])
 	} else {
-		stmts = followingStatements(before[bindingStart:], after)
+		stmts = src.syntax.followingStatements(before[bindingStart:], after)
 	}
 	for _, st := range stmts {
-		if len(dataVars) == 0 && len(pathVars) == 0 {
+		if len(vars) == 0 {
 			break
 		}
+		// A one-line with statement can contain the sink after the colon.
+		if as := withBindingRe.FindStringSubmatchIndex(st.code); as != nil {
+			handle := st.text[as[2]:as[3]]
+			kind := unbound
+			if wm := withPathVarRe.FindStringSubmatchIndex(st.code); wm != nil && vars[st.text[wm[2]:wm[3]]] == filePath {
+				if _, _, bound := contextReader(st.text[:wm[2]], st.text[wm[3]:]); bound == handle {
+					kind = fileHandle
+				}
+			}
+			if kind == fileHandle {
+				vars[handle] = kind
+			} else {
+				delete(vars, handle)
+			}
+			n := as[1]
+			st = stmtSpan{st.start + n, st.text[n:], st.code[n:], st.lang}
+		}
 		stmt := strings.TrimSpace(st.text)
-		if stmt == "" || strings.HasPrefix(stmt, "#") || strings.HasPrefix(stmt, "//") {
+		if stmt == "" {
 			continue
 		}
 		stmtBase := scanOffset + st.start
 
-		// 1. Check direct transfer/encode sinks on dataVars.
-		if len(dataVars) > 0 {
-			if end := dataSinkEnd(st.text, dataVars); end > 0 {
-				return bindingStart, stmtBase + end
-			}
+		if end := st.transferSinkEnd(vars); end > 0 {
+			return bindingStart, stmtBase + end
 		}
-
-		// 2. Check direct transfer/encode sinks on pathVars.
-		if len(pathVars) > 0 {
-			if end := pathTransferSinkEnd(st.text, pathVars); end > 0 {
-				return bindingStart, stmtBase + end
-			}
-		}
-
-		// 3. Propagate Python `with open(p) as f:`.
-		if len(pathVars) > 0 {
-			if wm := withOpenAsRe.FindStringIndex(stmt); wm != nil {
-				if asMatch := withAsTargetRe.FindStringSubmatchIndex(stmt[wm[1]:]); asMatch != nil {
-					openArgs := stmt[wm[1] : wm[1]+asMatch[0]+1]
-					if exprRefsAny(openArgs, pathVars) {
-						dataVars[stmt[wm[1]+asMatch[2]:wm[1]+asMatch[3]]] = true
-						continue
-					}
-				}
-			}
-		}
-
-		// 4. Propagate or kill taint on assignments.
 		if am := stmtAssignRe.FindStringSubmatch(stmt); am != nil {
-			lhs := am[1]
-			rhs := strings.TrimSpace(am[2])
-			taintedData := false
-			taintedPath := false
-			if readsPath(rhs, pathVars) {
-				taintedData = true
-			} else if len(dataVars) > 0 && exprRefsAny(rhs, dataVars) {
-				taintedData = true
-			} else if len(pathVars) > 0 && exprRefsAny(rhs, pathVars) {
-				taintedPath = true
-			}
-			if taintedData {
-				dataVars[lhs] = true
-				delete(pathVars, lhs)
-			} else if taintedPath {
-				pathVars[lhs] = true
-				delete(dataVars, lhs)
+			if kind := st.lang.assignedKind(strings.TrimSpace(am[2]), vars); kind != unbound {
+				vars[am[1]] = kind
 			} else {
-				delete(dataVars, lhs)
-				delete(pathVars, lhs)
+				delete(vars, am[1])
 			}
 		}
 	}
 	return -1, 0
-}
-
-func readsPath(expr string, vars map[string]bool) bool {
-	for name := range vars {
-		if referenceEnd(expr, name, true) > 0 || shellReadCmdRe.MatchString(expr) && shellVarRefEnd(expr, name) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // Only the bounded prefix before a matched path is inspected. Quoted
@@ -725,27 +664,27 @@ func enclosingTransfer(prefix string) int {
 	return -1
 }
 
-func dataSinkEnd(stmt string, dataVars map[string]bool) int {
+func (st stmtSpan) transferSinkEnd(vars map[string]bindingKind) int {
 	// Code transfer/encode calls: fetch, post, put, send, upload, b64encode,
 	// encode, EncodeToString, NewRequest, urlopen.
-	for _, call := range transferCallRe.FindAllStringIndex(stmt, -1) {
-		for name := range dataVars {
-			if end := valueEnd(stmt[call[1]:], name); end > 0 {
+	for _, call := range transferCallRe.FindAllStringIndex(st.code, -1) {
+		for name, kind := range vars {
+			if end := st.lang.referenceEnd(st.text[call[1]:], name, kind); end > 0 {
 				return call[1] + end
 			}
 		}
 	}
 	// Node Buffer.from(data).toString("base64"|"base64url"|"hex").
-	if toB64 := toBase64Re.FindStringIndex(stmt); toB64 != nil {
-		for _, bf := range bufferBase64Re.FindAllStringIndex(stmt[:toB64[0]], -1) {
-			for name := range dataVars {
-				if valueEnd(stmt[bf[1]:toB64[0]], name) > 0 {
+	if toB64 := toBase64Re.FindStringIndex(st.text); toB64 != nil && st.code[toB64[0]] != 0 {
+		for _, bf := range bufferBase64Re.FindAllStringIndex(st.code[:toB64[0]], -1) {
+			for name, kind := range vars {
+				if st.lang.referenceEnd(st.text[bf[1]:toB64[0]], name, kind) > 0 {
 					return toB64[1]
 				}
 			}
 		}
 	}
-	return shellSinkEnd(stmt, dataVars, false)
+	return st.shellSinkEnd(vars)
 }
 
 // Only a filter/command consuming stdin receives the previous stage's bytes.
@@ -763,22 +702,20 @@ func pipeConsumesInput(stmt string, end int) bool {
 	return shellStdin.MatchString(args)
 }
 
-func shellSinkEnd(stmt string, vars map[string]bool, path bool) int {
-	if pipeHit := shellPipeSinkRe.FindStringIndex(stmt); pipeHit != nil && pipeConsumesInput(stmt[pipeHit[0]:], pipeHit[1]-pipeHit[0]) {
-		left := stmt[:pipeHit[0]]
-		if !path || shellReadCmdRe.MatchString(left) {
-			for name := range vars {
-				if shellVarRefEnd(left, name) > 0 {
-					return pipeHit[1]
-				}
+func (st stmtSpan) shellSinkEnd(vars map[string]bindingKind) int {
+	if pipeHit := shellPipeSinkRe.FindStringIndex(st.code); pipeHit != nil && pipeConsumesInput(st.text[pipeHit[0]:], pipeHit[1]-pipeHit[0]) {
+		left := st.text[:pipeHit[0]]
+		for name, kind := range vars {
+			if (kind != filePath || shellReadCmdRe.MatchString(st.code[:pipeHit[0]])) && shellVarRefEnd(left, name) > 0 {
+				return pipeHit[1]
 			}
 		}
 	}
-	for _, cmd := range shellCurlWgetRe.FindAllStringIndex(stmt, -1) {
-		args, _, _ := strings.Cut(stmt[cmd[1]:], "|")
-		for name := range vars {
+	for _, cmd := range shellCurlWgetRe.FindAllStringIndex(st.code, -1) {
+		args := st.shellArgs(cmd[1])
+		for name, kind := range vars {
 			end := shellVarUse(args, name, func(prefix string) bool {
-				if path {
+				if kind == filePath {
 					return shellFileArg.MatchString(prefix)
 				}
 				return !shellOutput.MatchString(prefix)
@@ -788,8 +725,8 @@ func shellSinkEnd(stmt string, vars map[string]bool, path bool) int {
 			}
 		}
 	}
-	if m := shellBase64Re.FindStringIndex(stmt); m != nil {
-		args, _, _ := strings.Cut(stmt[m[1]:], "|")
+	if m := shellBase64Re.FindStringIndex(st.code); m != nil {
+		args := st.shellArgs(m[1])
 		for name := range vars {
 			if end := shellVarUse(args, name, func(prefix string) bool { return !shellOutput.MatchString(prefix) }); end > 0 {
 				return m[1] + end
@@ -799,20 +736,11 @@ func shellSinkEnd(stmt string, vars map[string]bool, path bool) int {
 	return 0
 }
 
-func pathTransferSinkEnd(stmt string, pathVars map[string]bool) int {
-	if end := shellSinkEnd(stmt, pathVars, true); end > 0 {
-		return end
+func (st stmtSpan) shellArgs(start int) string {
+	if end := strings.IndexByte(st.code[start:], '|'); end >= 0 {
+		return st.text[start : start+end]
 	}
-	// Code inline transfer: requests.post(url, data=open(p).read())
-	for _, call := range transferCallRe.FindAllStringIndex(stmt, -1) {
-		args := stmt[call[1]:]
-		for name := range pathVars {
-			if end := referenceEnd(args, name, true); end > 0 {
-				return call[1] + end
-			}
-		}
-	}
-	return 0
+	return st.text[start:]
 }
 
 // The affected command may have arguments between the verb and its redirect.
@@ -829,6 +757,60 @@ func isNegatedRedirect(prefix string) bool {
 }
 
 var redirectProducer = pattern(`\b(?:echo|printf|cat)\b[^;&|<>\r\n]*$`)
+
+var (
+	htmlTagEnd     = pattern(`<([a-z][\w:-]*)(?:\s+[^<>]*)?$`)
+	htmlClosingTag = pattern(`^\s*</([\w:-]+)\s*>`)
+	htmlAttribute  = pattern(`\s+[\w:-]+\s*=\s*["']`)
+	commandString  = pattern(`(?:\b(?:exec(?:Sync)?|system|popen|run|spawn(?:Sync)?)\s*\(\s*|\b(?:ba|da|z|k)?sh\s+-c\s+)$`)
+)
+
+func (src staticSource) isMarkup(before string, gt int, pathPrefix, after string) bool {
+	if src.document {
+		return isHTMLTagClose(before, gt) || isMarkdownBlockquote(before, gt, after) || isBreadcrumb(before, gt)
+	}
+	// A matching tag or attributes distinguish HTML in strings and JSX
+	// from two adjacent shell redirections such as "cat <notes > file".
+	tag := htmlTagEnd.FindStringSubmatch(before[:gt])
+	if tag != nil {
+		close := htmlClosingTag.FindStringSubmatch(after)
+		if close != nil && strings.EqualFold(tag[1], close[1]) {
+			return true
+		}
+	}
+	if strings.ContainsAny(pathPrefix, "$~") {
+		return false
+	}
+	// In source, require a surrounding literal before applying Markdown
+	// layout rules. Keep commands explicitly passed to a shell executable.
+	for i := 0; i < gt; i++ {
+		if end := src.syntax.commentEnd(before, i); end > i {
+			i = end - 1
+			continue
+		}
+		if before[i] != '"' && before[i] != '\'' && before[i] != '`' {
+			continue
+		}
+		end := src.syntax.literalEnd(before, i)
+		if end <= gt {
+			i = end - 1
+			continue
+		}
+		if commandString.MatchString(before[:i]) {
+			return false
+		}
+		if tag != nil && htmlAttribute.MatchString(tag[0]) {
+			return true
+		}
+		text := strings.TrimLeft(before[i:gt], before[i:i+1])
+		if isMarkdownBlockquote(text, len(text), after) {
+			return true
+		}
+		// A single capitalized word can just as easily be a command.
+		return (strings.Contains(text, ">") || strings.EqualFold(strings.TrimSpace(text), "docs")) && isBreadcrumb(text, len(text))
+	}
+	return false
+}
 
 // isHTMLTagClose reports whether `>` at gtPos inside before closes an HTML/XML/JSX tag.
 func isHTMLTagClose(before string, gtPos int) bool {
