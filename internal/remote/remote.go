@@ -10,7 +10,11 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
+
+	"github.com/kvx07/baitbox/internal/procgroup"
 )
 
 // Target represents a parsed and validated remote Git repository target.
@@ -402,15 +406,34 @@ func fetchTarget(ctx context.Context, target *Target) (*Fetched, error) {
 
 	args := buildCloneArgs(target, resolvedRoot)
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_LFS_SKIP_SMUDGE=1",
-	)
-
+	// Keep host credentials and Git configuration out of clone helpers.
+	home, err := os.MkdirTemp("", "baitbox-git-home-*")
+	if err != nil {
+		_ = cleanup()
+		return nil, err
+	}
+	defer os.RemoveAll(home)
+	cmd.Dir = home
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USERPROFILE=" + home,
+		"TMPDIR=" + home, "TMP=" + home, "TEMP=" + home,
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1",
+		"GIT_SSH_COMMAND=ssh -F none -o BatchMode=yes -o IdentityAgent=none -o IdentityFile=none -o UserKnownHostsFile=none",
+	}
+	if root := os.Getenv("SystemRoot"); root != "" {
+		cmd.Env = append(cmd.Env, "SystemRoot="+root)
+	}
+	procgroup.Prepare(cmd)
+	cmd.WaitDelay = 250 * time.Millisecond
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	err = cmd.Run()
+	// On Windows taskkill requires a live parent and is only used on cancellation.
+	if cmd.Process != nil && runtime.GOOS != "windows" {
+		_ = cmd.Cancel()
+	}
+	if err != nil {
 		_ = cleanup()
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 512 {

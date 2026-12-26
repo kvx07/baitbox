@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kvx07/baitbox/internal/procgroup"
 	"github.com/kvx07/baitbox/internal/scanner"
 	"github.com/kvx07/baitbox/pkg/types"
 )
@@ -59,7 +60,7 @@ func Detonate(ctx context.Context, opts DetonateOptions) (*DetonateResult, error
 	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, opts.Command[0], opts.Command[1:]...)
-	prepareGroup(cmd)
+	procgroup.Prepare(cmd)
 	var stderr stderrBuffer
 	cmd.Dir, cmd.Env, cmd.Stderr = opts.WorkDir, opts.Env, &stderr
 	cmd.WaitDelay = 250 * time.Millisecond

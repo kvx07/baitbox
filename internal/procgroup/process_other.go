@@ -1,6 +1,6 @@
 //go:build !unix
 
-package mcp
+package procgroup
 
 import (
 	"os/exec"
@@ -9,7 +9,7 @@ import (
 )
 
 // Windows has no negative-PID signals. Use the system tree terminator.
-func prepareGroup(cmd *exec.Cmd) {
+func Prepare(cmd *exec.Cmd) {
 	if runtime.GOOS == "windows" {
 		cmd.Cancel = func() error {
 			if exec.Command("taskkill.exe", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run() == nil {
