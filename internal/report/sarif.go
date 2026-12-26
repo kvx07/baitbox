@@ -1,0 +1,242 @@
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/kvx07/baitbox/pkg/types"
+)
+
+const sarifSchemaURL = "https://json.schemastore.org/sarif-2.1.0.json"
+
+type sarifLog struct {
+	Schema  string     `json:"$schema"`
+	Version string     `json:"version"`
+	Runs    []sarifRun `json:"runs"`
+}
+
+type sarifRun struct {
+	Tool        sarifTool         `json:"tool"`
+	Results     []sarifResult     `json:"results"`
+	Invocations []sarifInvocation `json:"invocations,omitempty"`
+	Properties  map[string]any    `json:"properties,omitempty"`
+}
+
+type sarifTool struct {
+	Driver sarifDriver `json:"driver"`
+}
+
+type sarifDriver struct {
+	Name           string      `json:"name"`
+	Version        string      `json:"version,omitempty"`
+	InformationURI string      `json:"informationUri,omitempty"`
+	Rules          []sarifRule `json:"rules"`
+}
+
+type sarifRule struct {
+	ID                   string                  `json:"id"`
+	Name                 string                  `json:"name,omitempty"`
+	ShortDescription     sarifMessage            `json:"shortDescription"`
+	FullDescription      *sarifMessage           `json:"fullDescription,omitempty"`
+	DefaultConfiguration *sarifRuleConfiguration `json:"defaultConfiguration,omitempty"`
+	Properties           map[string]any          `json:"properties,omitempty"`
+}
+
+type sarifRuleConfiguration struct {
+	Level string `json:"level"`
+}
+
+type sarifResult struct {
+	RuleID     string          `json:"ruleId"`
+	RuleIndex  int             `json:"ruleIndex"`
+	Level      string          `json:"level"`
+	Message    sarifMessage    `json:"message"`
+	Locations  []sarifLocation `json:"locations,omitempty"`
+	Properties map[string]any  `json:"properties,omitempty"`
+}
+
+type sarifMessage struct {
+	Text string `json:"text"`
+}
+
+type sarifLocation struct {
+	PhysicalLocation *sarifPhysicalLocation `json:"physicalLocation,omitempty"`
+}
+
+type sarifPhysicalLocation struct {
+	ArtifactLocation sarifArtifactLocation `json:"artifactLocation"`
+}
+
+type sarifArtifactLocation struct {
+	URI string `json:"uri"`
+}
+
+type sarifInvocation struct {
+	ExecutionSuccessful bool   `json:"executionSuccessful"`
+	StartTimeUTC        string `json:"startTimeUtc,omitempty"`
+	EndTimeUTC          string `json:"endTimeUtc,omitempty"`
+}
+
+func sarifLevel(sev types.Severity) string {
+	switch sev {
+	case types.SeverityCritical, types.SeverityHigh:
+		return "error"
+	case types.SeverityMedium:
+		return "warning"
+	case types.SeverityLow, types.SeverityInfo:
+		return "note"
+	default:
+		return "note"
+	}
+}
+
+func sarifLevelRank(level string) int {
+	switch level {
+	case "error":
+		return 0
+	case "warning":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func renderSARIF(w io.Writer, r *types.Report) error {
+	rules := make([]sarifRule, 0, len(r.Findings))
+	ruleIndex := make(map[string]int, len(r.Findings))
+	ruleLevel := make(map[string]string, len(r.Findings))
+	results := make([]sarifResult, 0, len(r.Findings))
+
+	for _, f := range r.Findings {
+		ruleID := f.RuleID
+		if ruleID == "" {
+			if f.Category != "" {
+				ruleID = string(f.Category)
+			} else {
+				ruleID = "BAITBOX_UNKNOWN_RULE"
+			}
+		}
+		level := sarifLevel(f.Severity)
+
+		idx, ok := ruleIndex[ruleID]
+		if !ok {
+			idx = len(rules)
+			ruleIndex[ruleID] = idx
+			ruleLevel[ruleID] = level
+			short := f.Title
+			if short == "" {
+				short = ruleID
+			}
+			rule := sarifRule{
+				ID:               ruleID,
+				Name:             ruleID,
+				ShortDescription: sarifMessage{Text: short},
+				DefaultConfiguration: &sarifRuleConfiguration{
+					Level: level,
+				},
+				Properties: map[string]any{
+					"tags": []string{"security", "baitbox"},
+				},
+			}
+			if f.Description != "" {
+				rule.FullDescription = &sarifMessage{Text: f.Description}
+			}
+			if f.Category != "" {
+				rule.Properties["category"] = string(f.Category)
+			}
+			rules = append(rules, rule)
+		} else if sarifLevelRank(level) < sarifLevelRank(ruleLevel[ruleID]) {
+			rules[idx].DefaultConfiguration.Level = level
+			ruleLevel[ruleID] = level
+		}
+
+		msg := f.Title
+		switch {
+		case msg == "":
+			msg = f.Description
+		case f.Description != "":
+			msg = f.Title + ": " + f.Description
+		}
+		if msg == "" {
+			msg = ruleID
+		}
+
+		res := sarifResult{
+			RuleID:    ruleID,
+			RuleIndex: idx,
+			Level:     level,
+			Message:   sarifMessage{Text: msg},
+			Properties: map[string]any{
+				"severity": string(f.Severity),
+			},
+		}
+		if f.ID != "" {
+			res.Properties["findingId"] = f.ID
+		}
+		if f.Category != "" {
+			res.Properties["category"] = string(f.Category)
+		}
+		if f.Evidence != "" {
+			res.Properties["evidence"] = f.Evidence
+		}
+		if f.Location != "" {
+			res.Properties["location"] = f.Location
+			res.Locations = []sarifLocation{{
+				PhysicalLocation: &sarifPhysicalLocation{
+					ArtifactLocation: sarifArtifactLocation{URI: f.Location},
+				},
+			}}
+		}
+		if len(f.Metadata) > 0 {
+			res.Properties["metadata"] = f.Metadata
+		}
+		results = append(results, res)
+	}
+
+	driver := sarifDriver{
+		Name:           "baitbox",
+		Version:        r.BaitboxVer,
+		InformationURI: "https://github.com/kvx07/baitbox",
+		Rules:          rules,
+	}
+
+	invocation := sarifInvocation{ExecutionSuccessful: true}
+	if !r.StartedAt.IsZero() {
+		invocation.StartTimeUTC = r.StartedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !r.CompletedAt.IsZero() {
+		invocation.EndTimeUTC = r.CompletedAt.UTC().Format(time.RFC3339Nano)
+	}
+
+	run := sarifRun{
+		Tool:        sarifTool{Driver: driver},
+		Results:     results,
+		Invocations: []sarifInvocation{invocation},
+		Properties: map[string]any{
+			"targetName":    r.TargetName,
+			"targetKind":    string(r.TargetKind),
+			"verdict":       string(r.Verdict),
+			"riskScore":     r.RiskScore,
+			"durationMs":    r.DurationMs,
+			"canariesCount": r.CanariesCount,
+		},
+	}
+
+	log := sarifLog{
+		Schema:  sarifSchemaURL,
+		Version: "2.1.0",
+		Runs:    []sarifRun{run},
+	}
+
+	b, err := json.MarshalIndent(log, "", "  ")
+	if err != nil {
+		return fmt.Errorf("baitbox: marshal sarif: %w", err)
+	}
+	b = append(b, '\n')
+	if _, err := w.Write(b); err != nil {
+		return fmt.Errorf("baitbox: write sarif: %w", err)
+	}
+	return nil
+}
