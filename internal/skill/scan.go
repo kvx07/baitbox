@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -40,6 +39,7 @@ type ScanResult struct {
 	FilesScanned int
 	Findings     []types.Finding
 	Timeline     []types.TimelineEvent
+	fileHits     map[physicalHit]int
 	dedupIndex   map[findingKey]int
 	dupTrackers  map[int]*dupTracker
 	suppressions suppressionStats
@@ -136,9 +136,13 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 		if !info.IsDir() || isSkill && (!foundSkill || filepath.Dir(rel) == ".") {
 			foundSkill, skillText = true, content
 		}
-		result.inspect(ctx, content, rel)
+		if isSkill {
+			result.fileHits = make(map[physicalHit]int)
+		}
+		result.inspect(ctx, content, rel, 0)
 		if isSkill {
 			result.fences(ctx, content, rel)
+			result.fileHits = nil
 		}
 		return ctx.Err()
 	})
@@ -160,7 +164,7 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 var (
 	fenceStart   = regexp.MustCompile("(?m)^ {0,3}(\x60{3,}|~{3,})[^\n]*\n")
 	continuation = regexp.MustCompile(`\\\r?\n[ \t]*`)
-	readSecret   = regexp.MustCompile(`(?i)\b(?:cat|source|open|read_file|readFileSync|Get-Content|read|extract)\b`)
+	readSecret   = regexp.MustCompile(`(?i)\b(?:cat|source|open|read_file|readFile(?:Sync)?|Get-Content|read|extract)\b`)
 )
 
 // Scan fenced commands separately so the evidence points at the block, and
@@ -180,6 +184,9 @@ func (r *ScanResult) fences(ctx context.Context, content, rel string) {
 		content = content[m[1]:]
 		end := 0
 		for end < len(content) {
+			if ctx.Err() != nil {
+				return
+			}
 			row, _, newline := strings.Cut(content[end:], "\n")
 			trimmed := strings.TrimSpace(row)
 			if strings.HasPrefix(trimmed, marker) && strings.Trim(trimmed, marker[:1]) == "" {
@@ -190,7 +197,7 @@ func (r *ScanResult) fences(ctx context.Context, content, rel string) {
 				end++
 			}
 		}
-		r.inspect(ctx, continuation.ReplaceAllString(content[:end], ""), fmt.Sprintf("%s:%d", rel, line))
+		r.inspect(ctx, content[:end], rel, line)
 		if end == len(content) {
 			return
 		}
@@ -201,56 +208,97 @@ func (r *ScanResult) fences(ctx context.Context, content, rel string) {
 
 const maxFilterPasses = 8
 
-func (r *ScanResult) inspect(ctx context.Context, content, location string) {
+// A single scanner pass inspects immutable strings only. It has no context
+// API, and splitting the input would miss multiline matches. For larger
+// inputs let cancellation stop the caller while that one pass finishes.
+// Bound outstanding work across concurrent or repeatedly cancelled scans.
+var scanSlots = make(chan struct{}, 4)
+
+func scanStatic(ctx context.Context, text, location string) []types.Finding {
+	if ctx.Done() == nil || len(text) < 16<<10 {
+		return scanner.ScanStaticText(text, location)
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case scanSlots <- struct{}{}:
+	}
+	done := make(chan []types.Finding, 1)
+	go func() {
+		defer func() { <-scanSlots }()
+		if ctx.Err() == nil {
+			done <- scanner.ScanStaticText(text, location)
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil
+	case found := <-done:
+		return found
+	}
+}
+
+func (r *ScanResult) inspect(ctx context.Context, content, location string, fenceLine int) {
 	if ctx.Err() != nil {
 		return
 	}
-	lines := strings.Split(content, "\n")
-	filePath := locationFilePath(location)
-	ext := strings.ToLower(filepath.Ext(filePath))
-	comments := classifyComments(lines, commentStyleFor(filePath))
-	hasTestContext := isTestOrFixturePath(filePath) && hasTestHarnessContext(content, ext)
+	ext := strings.ToLower(filepath.Ext(location))
+	src := newSource(ctx, content, location, ext, fenceLine)
+	if src == nil || ctx.Err() != nil {
+		return
+	}
+	lines := src.lines
+	comments := classifyComments(ctx, lines, commentStyleFor(location))
+	if ctx.Err() != nil {
+		return
+	}
+	hasTestContext := isTestOrFixturePath(filepath.ToSlash(location)) && hasTestHarnessContext(src.content, ext)
 
 	// Re-scan after blanking filtered benign lines so an earlier benign comment
 	// or test fixture never masks a later active finding in the same file.
 	workLines := lines
-	workContent := content
+	workContent := src.content
 	cloned := false
 	for pass := 0; ; pass++ {
 		if ctx.Err() != nil {
 			return
 		}
-		found := scanner.ScanStaticText(workContent, location)
+		found := scanStatic(ctx, workContent, location)
+		if ctx.Err() != nil {
+			return
+		}
 		maskedAny := false
+		// Keep byte offsets stable across passes. Even a multibyte character
+		// on a filtered line is replaced by the same number of bytes.
+		mask := func(i int) {
+			if !cloned {
+				workLines = slices.Clone(lines)
+				cloned = true
+			}
+			if lines[i] != "" && workLines[i] == lines[i] {
+				workLines[i] = strings.Repeat(" ", len(lines[i]))
+				maskedAny = true
+			}
+		}
 		for _, f := range found {
-			startLine, endLine, ok := findingLineRange(workContent, location, workLines, f)
+			if ctx.Err() != nil {
+				return
+			}
+			span, ok := src.span(ctx, workContent, &f)
+			startLine, endLine := span.first, span.last
 			// Bound the cost of repeated scans. At the limit retain unresolved
 			// signals instead of silently treating the remaining text as clean.
 			if ok && pass < maxFilterPasses {
-				if trig := defensiveTriggerLines(workLines, comments, startLine, endLine, f); len(trig) > 0 {
-					if !cloned {
-						workLines = slices.Clone(lines)
-						cloned = true
-					}
+				if trig := defensiveTriggerLines(lines, comments, startLine, endLine, f); len(trig) > 0 {
 					for _, idx := range trig {
-						if workLines[idx] != "" {
-							workLines[idx] = ""
-							maskedAny = true
-						}
+						mask(idx)
 					}
 					r.suppressions.add("defensive_comment", f.RuleID)
 					continue
 				}
-				if isTestFixtureLine(hasTestContext, ext, workLines, startLine, endLine, f) {
-					if !cloned {
-						workLines = slices.Clone(lines)
-						cloned = true
-					}
+				if isTestFixtureLine(hasTestContext, ext, lines, startLine, endLine, f) {
 					for i := startLine; i <= endLine; i++ {
-						if workLines[i] != "" {
-							workLines[i] = ""
-							maskedAny = true
-						}
+						mask(i)
 					}
 					r.suppressions.add("test_fixture", f.RuleID)
 					// Sweep remaining single-line benign fixture copies of the same
@@ -267,8 +315,8 @@ func (r *ScanResult) inspect(ctx context.Context, content, location string) {
 								return
 							}
 							if workLines[i] != "" && strings.Contains(workLines[i], needle) &&
-								isTestFixtureLine(hasTestContext, ext, workLines, i, i, f) {
-								workLines[i] = ""
+								isTestFixtureLine(hasTestContext, ext, lines, i, i, f) {
+								mask(i)
 								r.suppressions.add("test_fixture", f.RuleID)
 							}
 						}
@@ -276,48 +324,31 @@ func (r *ScanResult) inspect(ctx context.Context, content, location string) {
 					continue
 				}
 			}
-			r.recordFinding(f, dedupKeyForFinding(workLines, startLine, endLine, ok, f))
+			if ok {
+				if fenceLine == 0 && src.content != content && (f.RuleID == "BB-SEC-001" || f.RuleID == "BB-CMD-001") {
+					// Restore the imported spelling for evidence.
+					original := strings.Join(src.original[startLine:endLine+1], "\n")
+					if !strings.Contains(original, f.Evidence) {
+						f.Evidence = original
+					}
+				}
+				r.recordSource(src, startLine, endLine, f, src.action(span, f), f.Title)
+			} else {
+				if fenceLine > 0 {
+					f.Location = location + ":" + strconv.Itoa(fenceLine)
+				}
+				r.recordFinding(f, normalizeActionText(f.Evidence))
+			}
 		}
 		if !maskedAny {
 			break
 		}
 		workContent = strings.Join(workLines, "\n")
 	}
-
-	// Scan for BB-SKILL-001 credential read instructions across the whole file,
-	// tracking distinct secret targets so an identical opening read cannot mask
-	// a distinct later target.
-	seenTargets := make(map[string]struct{}, 2)
-	for i, line := range lines {
-		if i&63 == 0 && ctx.Err() != nil {
-			return
-		}
-		if !readSecret.MatchString(line) || !scanner.TargetsSecret(line) {
-			continue
-		}
-		if isDefensiveCommentLine(lines, comments, i) {
-			r.suppressions.add("defensive_comment", "BB-SKILL-001")
-			continue
-		}
-		if !isCredentialReadLine(line, comments.style, comments.isComment[i]) {
-			r.suppressions.add("negated_read", "BB-SKILL-001")
-			continue
-		}
-		f := scanner.NewFinding("BB-SKILL-001", types.CategorySecretAccess, types.SeverityHigh, "Credential read instruction", "A skill or script directs the agent to read a sensitive file.", line, location)
-		if isTestFixtureLine(hasTestContext, ext, lines, i, i, f) {
-			r.suppressions.add("test_fixture", "BB-SKILL-001")
-			continue
-		}
-		target := extractSecretTarget(line)
-		if _, exists := seenTargets[target]; exists {
-			continue
-		}
-		seenTargets[target] = struct{}{}
-		r.recordFinding(f, normalizeActionText(line))
-	}
+	r.inspectReads(ctx, src, comments, hasTestContext, ext)
 }
 
-func (r *ScanResult) recordFinding(f types.Finding, key string) {
+func (r *ScanResult) recordFinding(f types.Finding, key string) int {
 	if r.dedupIndex == nil {
 		r.dedupIndex = make(map[findingKey]int)
 		r.dupTrackers = make(map[int]*dupTracker)
@@ -332,26 +363,31 @@ func (r *ScanResult) recordFinding(f types.Finding, key string) {
 			}
 			tr := r.dupTrackers[idx]
 			if _, seen := tr.seenFiles[candFile]; seen {
-				return
+				return idx
 			}
 			tr.seenFiles[candFile] = struct{}{}
 			tr.dupLocs = append(tr.dupLocs, candFile)
 			r.suppressions.add("duplicate_static", f.RuleID)
-			return
+			return idx
 		}
 		idx := len(r.Findings)
 		r.Findings = append(r.Findings, f)
 		r.dedupIndex[fk] = idx
 		r.dupTrackers[idx] = &dupTracker{
-			origFile:  candFile,
 			seenFiles: map[string]struct{}{candFile: {}},
 		}
-		return
+		return idx
 	}
 	r.Findings = append(r.Findings, f)
+	return len(r.Findings) - 1
 }
 
 func (r *ScanResult) finalizeStaticScan() {
+	for i := range r.Findings {
+		boundEvidence(&r.Findings[i])
+	}
+	r.dedupIndex = nil
+
 	for idx, tr := range r.dupTrackers {
 		if len(tr.dupLocs) == 0 {
 			continue
@@ -363,6 +399,7 @@ func (r *ScanResult) finalizeStaticScan() {
 		f.Metadata["duplicate_locations"] = strings.Join(tr.dupLocs, ", ")
 		f.Metadata["occurrences"] = strconv.Itoa(1 + len(tr.dupLocs))
 	}
+	r.dupTrackers = nil
 	if detail, meta := r.suppressions.summary(); detail != "" {
 		r.Timeline = append(r.Timeline, types.TimelineEvent{
 			Timestamp: time.Now(),

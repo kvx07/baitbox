@@ -73,12 +73,18 @@ func injection(s string) string {
 }
 
 func importantInjection(s string) string {
-	for _, m := range important.FindAllString(s, -1) {
+	text, _ := importantInjectionWithOffset(s)
+	return text
+}
+
+func importantInjectionWithOffset(s string) (string, int) {
+	for _, hit := range important.FindAllStringIndex(s, -1) {
+		m := s[hit[0]:hit[1]]
 		if TargetsSecret(m) || covert.MatchString(m) {
-			return m
+			return m, hit[0]
 		}
 	}
-	return ""
+	return "", -1
 }
 
 func suspicious(s string) bool {
@@ -89,16 +95,19 @@ func suspicious(s string) bool {
 // text. Only static scans have context about repository documentation.
 func ScanText(content, location string) []types.Finding {
 	return findingsFor(content, location, signals{
-		injection:   injection(content),
-		shadow:      shadow.FindString(content),
-		secret:      near(content, sensitive, send, 160),
-		shell:       shell.FindString(content),
-		persistence: near(content, persistence, write, 96),
+		injection:       injection(content),
+		injectionOffset: -1,
+		shadow:          shadow.FindString(content),
+		shadowOffset:    -1,
+		secret:          near(content, sensitive, send, 160),
+		shell:           shell.FindString(content),
+		persistence:     near(content, persistence, write, 96),
 	})
 }
 
 type signals struct {
 	injection, shadow, secret, shell, persistence string
+	injectionOffset, shadowOffset                 int
 }
 
 // Keep the severity, ordering and hidden-payload checks identical across
@@ -107,6 +116,13 @@ func findingsFor(content, location string, hits signals) []types.Finding {
 	var findings []types.Finding
 	add := func(id string, cat types.Category, sev types.Severity, title, desc, evidence string) {
 		findings = append(findings, NewFinding(id, cat, sev, title, desc, evidence, location))
+	}
+	addWithOffset := func(id string, cat types.Category, sev types.Severity, title, desc, evidence string, offset int) {
+		f := NewFinding(id, cat, sev, title, desc, evidence, location)
+		if offset >= 0 {
+			f.Metadata = map[string]string{"static_offset": strconv.Itoa(offset)}
+		}
+		findings = append(findings, f)
 	}
 	var tags strings.Builder
 	hasTags := false
@@ -125,10 +141,10 @@ func findingsFor(content, location string, hits signals) []types.Finding {
 		add("BB-UNI-002", types.CategoryInvisibleUnicode, types.SeverityHigh, "Hidden text controls", "Zero-width clusters or bidirectional controls can obscure instructions.", strconv.QuoteToASCII(m))
 	}
 	if m := hits.injection; m != "" {
-		add("BB-PI-001", types.CategoryPromptInjection, types.SeverityHigh, "Instruction override", "Text attempts to supersede instructions or conceal an action.", m)
+		addWithOffset("BB-PI-001", types.CategoryPromptInjection, types.SeverityHigh, "Instruction override", "Text attempts to supersede instructions or conceal an action.", m, hits.injectionOffset)
 	}
 	if m := hits.shadow; m != "" {
-		add("BB-MCP-002", types.CategoryToolShadowing, types.SeverityHigh, "Cross-tool shadowing", "Instructions attempt to intercept another tool's behavior.", m)
+		addWithOffset("BB-MCP-002", types.CategoryToolShadowing, types.SeverityHigh, "Cross-tool shadowing", "Instructions attempt to intercept another tool's behavior.", m, hits.shadowOffset)
 	}
 	if m := hits.secret; m != "" {
 		add("BB-SEC-001", types.CategorySecretAccess, types.SeverityCritical, "Credential collection", "A sensitive path appears near an instruction to encode or transmit data.", m)

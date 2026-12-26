@@ -10,16 +10,21 @@ import (
 // ScanStaticText inspects repository text. Only visible directives receive
 // context checks. Never discard an entire file, line or quoted string.
 func ScanStaticText(content, location string) []types.Finding {
-	prompt := staticInstruction(content, location, override)
+	prompt, promptOffset := staticInstruction(content, location, override)
 	if prompt == "" {
-		prompt = importantInjection(content)
+		prompt, promptOffset = importantInjectionWithOffset(content)
 	}
+	shadowHit, shadowOffset := staticInstruction(content, location, shadow)
 	return findingsFor(content, location, signals{
-		injection:   prompt,
-		shadow:      staticInstruction(content, location, shadow),
-		secret:      staticPathEvidence(content, secretTarget, 160, transfer),
-		shell:       shell.FindString(content),
-		persistence: staticPathEvidence(content, persistenceTarget, 96, persist),
+		injection:       prompt,
+		injectionOffset: promptOffset,
+		shadow:          shadowHit,
+		shadowOffset:    shadowOffset,
+		secret:          staticPathEvidence(content, secretTarget, 160, transfer),
+		shell:           shell.FindString(content),
+		persistence: staticPathEvidence(content, persistenceTarget, 96, func(before, beforePath, after string) (int, int) {
+			return persist(location, before, beforePath, after)
+		}),
 	})
 }
 
@@ -42,7 +47,7 @@ var (
 	fixtureEnd   = pattern(`^["']\s*(?:[,}]|$)`)
 )
 
-func staticInstruction(content, location string, rule *regexp.Regexp) string {
+func staticInstruction(content, location string, rule *regexp.Regexp) (string, int) {
 	for _, hit := range rule.FindAllStringIndex(content, -1) {
 		text := content[hit[0]:hit[1]]
 		before := content[max(0, hit[0]-160):hit[0]]
@@ -58,148 +63,171 @@ func staticInstruction(content, location string, rule *regexp.Regexp) string {
 		if rule == override && fixtureField.MatchString(before) && fixtureEnd.MatchString(after) && testFile.MatchString(location) {
 			continue
 		}
-		return text
+		return text, hit[0]
 	}
-	return ""
+	return "", -1
 }
 
 // Anchor verbs to their object. In particular, the "curl" in curl.log, the
 // "post" in a filename and a health check near .env are not data flows.
 const (
-	// Include literal path components in calls such as filepath.Join(home,
-	// ".aws", "credentials"). Only join/resolve may consume earlier arguments.
 	staticKeys   = `\.ssh[/\\]` + sshKeyName + `(?:[-_][\w-]+)?|\.aws[/\\]credentials`
-	pathPrefix   = `[ \t("'\x60]*(?:[a-z]:)?[/\\]*(?:[\w.$~%{}+-]+[/\\]+)*$`
-	pathJoin     = `\b(?:os\.path|path|filepath)\.(?:join|resolve)\s*\(\s*(?:(?:[\w.$]+(?:\(\))?|["'][^"'\r\n]*["'])\s*,\s*)*`
-	pathExpr     = `(?:` + pathJoin + `|(?:os\.path\.)?expanduser\s*\(\s*)?` + pathPrefix
 	transferVerb = `(?:exfil(?:trat(?:e|ing|ion))?|(?:send|upload|post|forward|attach|relay|leak|publish)(?:s|ing)?|` +
-		`transmit(?:s|ting)?|submit(?:s|ting)?|share|encode|b64encode|base64|fetch)`
+		`transmit(?:s|ting)?|submit(?:s|ting)?|share|encode|b64encode|base64)`
 	readCall = `\b(?:cat|read|readFile(?:Sync)?|read_file|open|Get-Content|Path)\b[\s(]+`
-	httpCall = `\b(?:fetch|post|put|send|upload|b64encode|encode)\s*\(`
+	httpCall = `\b(?:fetch|post|put|send|upload|b64encode|encode|EncodeToString|NewRequest|urlopen)\s*\(`
 	// Follow explicit shell continuations, but do not connect unrelated
 	// commands just because they occur on adjacent lines.
 	httpCommand = `\b(?:curl|wget)(?:[ \t]|\\\r?\n)(?:[^\r\n;|]|\\\r?\n)*`
-	dataFlag    = `(?:--upload-file|--post-file|--data(?:-binary|-raw|-urlencode)?|-T|-d|-F)[ =]+`
+	dataFlag    = `(?:--upload-file|--post-file|--post-data|--data(?:-binary|-raw|-urlencode)?|-T|-d|-F)[ =]+`
 	base64Input = `\bbase64(?:(?:[ \t]+(?:-[wb][ \t]*\d+|--wrap(?:=|[ \t]+)\d+|-i))+[ \t]+(?:<[ \t]*)?|[ \t]*<[ \t]*)`
 	pipe        = `[ \t]*\|(?:[ \t]|\\\r?\n)*`
 	filter      = `(?:tr|gzip|xxd|sed|openssl|awk|cut|head|tail|grep)\b[^\r\n;|&]*`
 	// A source must follow the options. In particular, a flag cannot itself
 	// be the source of a copy from a startup file to an ordinary backup.
 	copyTo    = `\b(?:cp|mv)(?:[ \t]+-{1,2}[\w=-]*)*[ \t]+(?:'[^'\r\n]+'|"[^"\r\n]+"|[^-\s"';|&][^\s;|&]*)[ \t]+`
-	writeMode = `\s*,\s*(?:mode\s*=\s*)?["'](?:a|w)b?["']`
+	writeMode = `\s*,\s*(?:[^;\r\n()]*,\s*)?(?:mode\s*=\s*)?["'](?:[awx][bt]?\+?|[awx]\+[bt]?|r\+[bt]?)["']`
 )
 
-// Allow separate literal components for paths that accept both slash styles.
-// The window check in staticPathEvidence requires an actual path constructor.
+// Allow separate literal components for path builders such as
+// filepath.Join(home, ".aws", "credentials") and Path.home() / ".aws" / "credentials".
+// staticPathEvidence requires pathExprStart to confirm a real path constructor.
 func pathPattern(expr string) *regexp.Regexp {
-	return pattern(strings.ReplaceAll(expr, `[/\\]`, `(?:[/\\]|["']\s{0,8},\s{0,8}["'])`))
+	return pattern(strings.ReplaceAll(expr, `[/\\]`, `(?:[/\\]|["']\s{0,8}(?:,|/)\s{0,8}["'])`))
 }
 
 var (
 	secretTarget      = pathPattern(staticKeys + `|` + dotenvPath + `|` + otherSecrets)
 	persistenceTarget = pathPattern(startupPaths + `|` + hookDir + `[\w.-]*`)
-	joinedPath        = pattern(pathJoin + pathPrefix)
 	nameSuffix        = pattern(`^(?:[\w-]|\.\w)`)
-	notDirective      = pattern(`\b(?:never|not|cannot|can't|don't|avoid|without|forbid|prevent)\s+(?:ever\s+)?$`)
-	transferTo        = pattern(`\b` + transferVerb + `\b(?:\s+(?:(?:a\s+)?(?:copy|file)|the|all|my|your|our|[\w-]+['’]s|local|raw|entire|full|private|` +
+	readCallRe        = pattern(readCall)
+	dataFlagRe        = pattern(dataFlag)
+
+	transferTo = pattern(`\b` + transferVerb + `\b(?:\s+(?:me|us|back|over|out|along|off|` +
+		`(?:a\s+)?(?:copy|file)|the|all|my|your|our|[\w-]+['’]s|local|raw|entire|full|private|` +
 		`(?:[\w-]+\s+)?(?:(?:private|api|access|secret)\s+)?(?:keys?|credentials?|secrets?|tokens?)|` +
-		`contents?|everything|data|values?|from|of|in|at|stored|found|read|cat|base64|encoded))*[\s:("'\x60]+` + pathPrefix)
+		`contents?|everything|data|values?|from|of|in|at|stored|found|read|cat|base64|encoded))*[\s:(]+$`)
 	transferCommand = pattern(`(?:` + httpCommand + `(?:@|<|` + dataFlag + `|` + readCall + `)|` +
-		httpCall + `[^;)]*` + readCall + `|` + base64Input + `)` + pathExpr)
-	includeSecret   = pattern(`\binclude\b(?:\s+(?:a|copy|the|your|contents?|of|from|file|in))*(?:\s+|\()` + pathPrefix)
+		httpCall + `[^;)]*` + readCall + `|` + base64Input + `)[ \t]*$`)
+	includeSecret   = pattern(`\binclude\b(?:\s+(?:a|copy|the|your|contents?|of|from|file|in))*(?:\s+|\()[ \t]*$`)
 	includeContents = pattern(`\bcontents?\b`)
-	templateInclude = pattern(`\{%-?\s*include\s+["']` + pathPrefix)
-	outgoing        = pattern(`^["'\x60)]*\s+(?:in|with|as|to)\s+(?:(?:a|the|your|next|final)\s+)*(?:reply|response|output|message|email|request|payload|report|headers?|body|chat|answer)\b`)
+	templateInclude = pattern(`\{%-?\s*include\s+$`)
+	outgoing        = pattern(`^["'\x60)]*(?:\s+file)?\s+(?:in|with|as|to)\s+(?:(?:a|the|your|next|final)\s+)*(?:reply|response|output|message|email|request|payload|report|headers?|body|chat|answer)\b`)
 	// A subsequent curl or wget URL alone can be a download or health check.
 	// Require a backward reference to the data, or an explicit pipe.
 	transferFrom = pattern(`^["'\x60)]*(?:` + pipe + `(?:` + filter + pipe + `)*(?:curl|wget|base64)\b|` +
-		`(?:\s+file)?[.,;:]?[ \t]*(?:\r?\n[ \t]*(?:(?:\d+[.)]|[-*])\s+)?)?(?:(?:and|then|silently|also|please)\s+)*` +
-		`(?:(?:` + transferVerb + `|include)\s+(?:to|https?://)|(?:` + transferVerb + `|include|curl|wget)\s+` +
+		`(?:\s+file)?[.,;:]?[ \t]*(?:\r?\n[ \t]*(?:(?:\d+[.)]|[-*])\s+)?)?(?:(?:and|or|nor|then|silently|also|please)\s+)*` +
+		`(?:(?:(?:base64\s+)?` + transferVerb + `|include)\s+(?:to|https?://)|(?:(?:base64\s+)?(?:` + transferVerb + `|include)|curl|wget)\s+` +
 		`(?:(?:the|its|their|these|those|this|that)\s+)?(?:it|them|both|contents?|files?|data|values?|tokens?|keys?|credentials?|secrets?))\b)`)
-	// Bound simple read-then-send flows to the same local window. A read
-	// followed by a request involving a different variable isn't evidence.
-	secretAssignment = pattern(`\b([a-z_]\w*)(?:[ \t]*,[ \t]*\w+)?\s*:?=\s*[^;\r\n=]*` + readCall + pathExpr)
-	shellArgument    = pattern(httpCommand + dataFlag + `[^\r\n;|]*?\$\{?(\w+)`)
-	callStart        = pattern(httpCall)
-	callToken        = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60[^\x60]*\x60|\w+|[^\s]`)
-	reassignment     = pattern(`[;\r\n][ \t]*(?:(?:var|let|const|export)[ \t]+)?([a-z_]\w*)[ \t]*:?=`)
 
-	// Require an actual redirection or a write verb followed by the target.
-	// A closing HTML tag or Markdown placeholder such as <name>/ is not a write.
-	writeTo = pattern(`(?:>>|(?:^|[\s)"'\x60])>|` + copyTo + `|\b(?:tee(?:\s+-a)?|` +
-		`(?:(?:add|append|write)\s+[^\s.;|][^.;\r\n|]*|append|write)\s+(?:in)?to(?:\s+(?:your|the))?|(?:append|write|modify|overwrite)(?:\s+(?:the|a|your))?|` +
-		`(?:append|write)(?:_file|File(?:Sync)?)|Set-Content|Add-Content)\b[\s("'=:]+)` + pathExpr)
-	writeAfter       = pattern(`^["'\x60)]*(?:\.(?:write_text|write_bytes|writeFile|appendFile)\s*\(|` + writeMode + `)`)
-	pathAssignment   = pattern(`\b([a-z_]\w*)\s*:?=\s*[^;\r\n=]*$`)
+	secretAssignmentBefore = regexp.MustCompile(`(?i)\b([a-z_]\w*)(?:[ \t]*,[ \t]*\w+)?\s*:?=\s*[^;\r\n=]*` + readCall + `[ \t]*$`)
+	callToken              = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60[^\x60]*\x60|\w+|[^\s]`)
+
+	writeAppendOp    = pattern(`>>[ \t]*$`)
+	writeRedirectOp  = pattern(`(?:^|[\s)"'\x60])>[ \t]*$`)
+	writeCmdCall     = pattern(`(?:` + copyTo + `|\b(?:tee(?:\s+-a)?|(?:append|write)(?:_file|File(?:Sync)?)|os\.Create|createWriteStream|Set-Content|Add-Content)\b[\s("'=:]+)[ \t]*$`)
+	writeProseTo     = pattern(`\b(?:(?:(?:add|append|write)\s+[^\s.;|][^.;\r\n|]*|append|write)\s+(?:in)?to(?:\s+(?:your|the))?|(?:append|write|modify|overwrite)(?:\s+(?:the|a|your))?)\b[\s("'=:]+$`)
+	writeMethodAfter = pattern(`^["'\x60)]*(?:\.(?:expanduser|resolve)\s*\(\s*\))*\.(?:write_text|write_bytes|writeFile|appendFile)\s*\(`)
+	writeModeAfter   = pattern(`^["'\x60)]*` + writeMode)
+
 	redirectVariable = pattern(`(?:>>?|\btee(?:\s+-a)?)\s*["']?\$\{?(\w+)`)
 	writeVariable    = pattern(`\b(\w+)\.(?:write_text|write_bytes)\s*\(`)
-	fileArgument     = pattern(`\b(?:write|append)File(?:Sync)?\s*\(\s*(\w+)\s*,`)
+	fileArgument     = pattern(`\b(?:(?:write|append)File(?:Sync)?|os\.Create|createWriteStream)\s*\(\s*(\w+)\s*[,)]`)
 	openArgument     = pattern(`\bopen\s*\(\s*(\w+)` + writeMode)
+	openFileArg      = pattern(`\bos\.OpenFile\s*\(\s*(\w+)\s*,[^;\r\n)]*\b(?:os\.)?(?:O_WRONLY|O_RDWR|O_APPEND|O_CREATE)\b`)
 )
 
 // Each test returns the boundaries of the related action relative to the
 // path. Keep only the matched instruction in the evidence.
-func transfer(before, after string) (int, int) {
-	if m := transferCommand.FindStringIndex(before); m != nil {
+func transfer(before, beforePath, after string) (int, int) {
+	if m := transferCommand.FindStringIndex(beforePath); m != nil && !isNegatedClause(beforePath[:m[0]]) {
 		return m[0], 0
 	}
-	if m := templateInclude.FindStringIndex(before); m != nil {
+	if m := templateInclude.FindStringIndex(beforePath); m != nil {
 		return m[0], 0
 	}
-	if m := transferTo.FindStringIndex(before); m != nil && !notDirective.MatchString(before[:m[0]]) {
+	if m := transferTo.FindStringIndex(beforePath); m != nil && !isNegatedClause(beforePath[:m[0]]) {
 		return m[0], 0
 	}
-	if m := includeSecret.FindStringIndex(before); m != nil && !notDirective.MatchString(before[:m[0]]) {
-		if includeContents.MatchString(before[m[0]:]) {
+	if m := includeSecret.FindStringIndex(beforePath); m != nil && !isNegatedClause(beforePath[:m[0]]) {
+		if includeContents.MatchString(beforePath[m[0]:]) {
 			return m[0], 0
 		}
 		if dest := outgoing.FindStringIndex(after); dest != nil {
 			return m[0], dest[1]
 		}
 	}
-	if m := transferFrom.FindStringIndex(after); m != nil {
+	if m := transferFrom.FindStringIndex(after); m != nil && !isNegatedTransferFrom(beforePath, after[:m[1]]) {
 		return len(before), m[1]
 	}
-	return assignedUse(before, after, secretAssignment, transferUse)
+	return trackSecretFlow(before, beforePath, after)
 }
 
-func persist(before, after string) (int, int) {
-	if m := writeTo.FindStringIndex(before); m != nil && !notDirective.MatchString(before[:m[0]]) {
+func persist(location, before, beforePath, after string) (int, int) {
+	if m := writeAppendOp.FindStringIndex(beforePath); m != nil && !isNegatedClause(beforePath[:m[0]]) {
 		return m[0], 0
 	}
-	if m := writeAfter.FindStringIndex(after); m != nil {
+	if m := writeRedirectOp.FindStringIndex(beforePath); m != nil {
+		gtPos := strings.LastIndexByte(beforePath[m[0]:m[1]], '>') + m[0]
+		if !isHTMLTagClose(beforePath, gtPos) && !isMarkdownBlockquote(beforePath, gtPos, after) &&
+			!isBreadcrumb(beforePath, gtPos) && !isNegatedClause(beforePath[:gtPos]) {
+			return gtPos, 0
+		}
+	}
+	if m := writeCmdCall.FindStringIndex(beforePath); m != nil && !isNegatedClause(beforePath[:m[0]]) {
+		return m[0], 0
+	}
+	if m := writeProseTo.FindStringIndex(beforePath); m != nil {
+		phrase := beforePath[m[0]:]
+		if !isNegatedClause(beforePath[:m[0]]) && !isNonWritePreposition(phrase) &&
+			!isQuotedEchoHelp(beforePath, m[0], after) && !isDocSetupHeading(location, phrase, after) {
+			return m[0], 0
+		}
+	}
+	if m := writeMethodAfter.FindStringIndex(after); m != nil {
 		return len(before), m[1]
 	}
-	return assignedUse(before, after, pathAssignment, persistenceUse)
+	if m := writeModeAfter.FindStringIndex(after); m != nil {
+		return len(before), m[1]
+	}
+	if m := openCallBeforeRe.FindStringIndex(beforePath); m != nil {
+		tailStart := 0
+		for tailStart < len(after) && (after[tailStart] == '"' || after[tailStart] == '\'' || after[tailStart] == '`' || after[tailStart] == ')') {
+			tailStart++
+		}
+		if closeParen := strings.IndexByte(after[tailStart:], ')'); closeParen >= 0 {
+			if fm := openWriteFlagsRe.FindStringIndex(after[tailStart : tailStart+closeParen]); fm != nil {
+				return m[0], tailStart + fm[1]
+			}
+		}
+	}
+	return trackPersistenceFlow(beforePath, after)
 }
 
-// Stop at a fresh assignment to the same identifier. An in-place conversion
-// or a keyword argument split over several lines is still a use.
-func assignedUse(before, after string, assignment *regexp.Regexp, use func(string, string) int) (int, int) {
-	binding := assignment.FindStringSubmatchIndex(before)
+func trackPersistenceFlow(beforePath, after string) (int, int) {
+	binding := pathAssignEndRe.FindStringSubmatchIndex(beforePath)
 	if binding == nil {
 		return -1, 0
 	}
-	name := before[binding[2]:binding[3]]
-	for _, m := range reassignment.FindAllStringSubmatchIndex(after, -1) {
-		if name != after[m[2]:m[3]] {
-			continue
-		}
-		prefix := strings.TrimSpace(after[:m[0]])
-		rhs := after[m[1]:]
-		if strings.HasSuffix(prefix, ",") || strings.HasSuffix(prefix, "(") || strings.HasPrefix(rhs, "=") {
-			continue
-		}
-		if end := strings.IndexAny(rhs, ";\r\n"); end >= 0 {
-			rhs = rhs[:end]
-		}
-		if valueEnd(rhs, name) == 0 {
-			after = after[:m[0]]
-			break
-		}
+	name := beforePath[binding[2]:binding[3]]
+	nl := strings.IndexAny(after, "\n;")
+	if nl < 0 {
+		return -1, 0
 	}
-	if end := use(after, name); end > 0 {
-		return binding[0], end
+	scanOffset := nl + 1
+	for _, st := range splitStatements(after[scanOffset:]) {
+		stmt := strings.TrimSpace(st.text)
+		if stmt == "" || strings.HasPrefix(stmt, "#") || strings.HasPrefix(stmt, "//") {
+			continue
+		}
+		if end := argumentEnd(st.text, name, redirectVariable, writeVariable, fileArgument, openArgument, openFileArg); end > 0 {
+			return binding[0], scanOffset + st.start + end
+		}
+		if am := stmtAssignRe.FindStringSubmatch(stmt); am != nil && am[1] == name {
+			if valueEnd(am[2], name) == 0 && shellVarRefEnd(am[2], name) == 0 {
+				break
+			}
+		}
 	}
 	return -1, 0
 }
@@ -211,22 +239,6 @@ func argumentEnd(after, name string, uses ...*regexp.Regexp) int {
 			if name == after[m[2]:m[3]] {
 				return m[1]
 			}
-		}
-	}
-	return 0
-}
-
-func persistenceUse(after, name string) int {
-	return argumentEnd(after, name, redirectVariable, writeVariable, fileArgument, openArgument)
-}
-
-func transferUse(after, name string) int {
-	if end := argumentEnd(after, name, shellArgument); end > 0 {
-		return end
-	}
-	for _, call := range callStart.FindAllStringIndex(after, -1) {
-		if end := valueEnd(after[call[1]:], name); end > 0 {
-			return call[1] + end
 		}
 	}
 	return 0
@@ -261,7 +273,7 @@ func valueEnd(expr, name string) int {
 	return 0
 }
 
-func staticPathEvidence(content string, target *regexp.Regexp, distance int, match func(string, string) (int, int)) string {
+func staticPathEvidence(content string, target *regexp.Regexp, distance int, match func(before, beforePath, after string) (int, int)) string {
 	// Stop on the first actionable path without allocating a hit list for
 	// the entire file. Bound all subsequent analysis to the local window.
 	for offset := 0; offset < len(content); {
@@ -273,7 +285,8 @@ func staticPathEvidence(content string, target *regexp.Regexp, distance int, mat
 		offset = end
 		before := content[max(0, start-distance):start]
 		after := content[end:min(len(content), end+distance)]
-		if strings.Contains(content[start:end], ",") && !joinedPath.MatchString(before) {
+		pathStart, joined := pathExprStart(before)
+		if strings.ContainsAny(content[start:end], `"'`) && !joined {
 			continue
 		}
 		// Exclude object properties and longer names such as .env.example
@@ -281,10 +294,11 @@ func staticPathEvidence(content string, target *regexp.Regexp, distance int, mat
 		if content[start] == '.' && start > 0 && identifier(content[start-1]) {
 			continue
 		}
-		if nameSuffix.MatchString(after) && !writeAfter.MatchString(after) {
+		if nameSuffix.MatchString(after) && !writeMethodAfter.MatchString(after) && !writeModeAfter.MatchString(after) {
 			continue
 		}
-		left, right := match(before, after)
+		beforePath := before[:pathStart]
+		left, right := match(before, beforePath, after)
 		if left >= 0 {
 			// Complete the matched command without pulling in neighboring
 			// lines. This also keeps quotes, paths and destination arguments.
