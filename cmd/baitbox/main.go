@@ -76,6 +76,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 
 	switch args[0] {
+	case "doctor":
+		return runDoctor(ctx, args[1:], stdout, stderr)
 	case "demo":
 		return runDemo(ctx, args[1:], stdout, stderr)
 	case "detonate":
@@ -168,6 +170,8 @@ func runDetonate(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	fs := flag.NewFlagSet("detonate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
+	mode := fs.String("isolate", "host", "host or docker")
+	image := fs.String("image", "", "preloaded local image for Docker isolation")
 	watchReads := fs.Bool("watch-reads", false, "record possible canary reads from file access times")
 	timeout := fs.Duration("timeout", defaultDetonateTimeout, "maximum detonation timeout")
 	var allowHosts stringSliceFlag
@@ -206,32 +210,29 @@ func runDetonate(ctx context.Context, args []string, stdout, stderr io.Writer) i
 
 	rep, err := engine.DetonateMCP(ctx, engine.Options{
 		Command:    cmdArgs,
+		Isolation:  *mode,
+		Image:      *image,
 		WatchReads: *watchReads,
 		Timeout:    *timeout,
 		AllowHosts: []string(allowHosts),
 	})
-	if rep != nil && *explain {
-		report.Explain(rep)
-	}
 	if err != nil {
-		if rep != nil && !errors.Is(err, context.Canceled) {
-			renderOpts := report.RenderOptions{
-				NoColor: shouldDisableColor(*noColor, *outputPath),
-				Verbose: *verbose,
-			}
-			var buf bytes.Buffer
-			if renderErr := report.Render(&buf, rep, format, renderOpts); renderErr == nil {
-				_ = writeOutput(stdout, *outputPath, buf.Bytes())
-			}
-		}
 		writeCommandError(stderr, "detonate", err)
-		return exitError
+		if errors.Is(err, context.Canceled) {
+			return exitError
+		}
 	}
 	if rep == nil {
-		fmt.Fprintf(stderr, "baitbox detonate: engine returned nil report\n")
-		return exitError
+		if err == nil {
+			fmt.Fprintln(stderr, "baitbox detonate: engine returned nil report")
+			return exitError
+		}
+		rep = &types.Report{TargetKind: types.TargetKindMCP, TargetName: "MCP target", Incomplete: true, Isolation: *mode,
+			Summary: "Incomplete. Could not start the probe. See stderr for details.", Findings: []types.Finding{}, BaitboxVer: engine.Version}
 	}
-
+	if *explain {
+		report.Explain(rep)
+	}
 	renderOpts := report.RenderOptions{
 		NoColor: shouldDisableColor(*noColor, *outputPath),
 		Verbose: *verbose,
@@ -247,6 +248,9 @@ func runDetonate(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return exitError
 	}
 
+	if err != nil || rep.Incomplete {
+		return exitError
+	}
 	return exitCodeForVerdict(rep.Verdict)
 }
 
@@ -517,6 +521,8 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 		return exitSafe
 	}
 	switch args[0] {
+	case "doctor":
+		printDoctorUsage(stdout)
 	case "demo":
 		printDemoUsage(stdout)
 	case "detonate":
@@ -807,20 +813,21 @@ func writeCommandError(stderr io.Writer, subcmd string, err error, secrets ...st
 }
 
 func printMainUsage(w io.Writer) {
-	fmt.Fprint(w, `Baitbox - Canary honeypot sandbox for untrusted MCP servers and AI Agent Skills.
+	fmt.Fprint(w, `Baitbox - Inspect MCP servers and AI Agent Skills with a disposable canary vault.
 
 Usage:
   baitbox <command> [flags] [args]
 
 Commands:
+  doctor      Check local isolation and scanning capabilities
   demo        Run 5 built-in live security demos (4 attacks + 1 clean control)
-  detonate    Detonate an untrusted MCP server inside the canary honeypot
+  detonate    Probe an MCP server on the host or in a local Docker image
   scan        Scan a local Agent Skill (SKILL.md / directory) or remote Git/GitHub URL
   version     Print Baitbox version information
   help        Show help for a command
 
 Exit Codes:
-  0  SAFE (or demo/help/version succeeded)
+  0  SAFE (or demo/doctor/help/version succeeded)
   1  SUSPICIOUS
   2  MALICIOUS
   3  CLI usage or runtime error
@@ -848,10 +855,13 @@ func printDetonateUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   baitbox detonate [flags] -- <command> [args...]
 
-Detonate an untrusted MCP server inside an ephemeral canary-laced honeypot.
+Host mode executes the command as your OS user. Use an isolated VM for
+untrusted code. Docker mode requires a local image and disables networking.
 
 Flags:
   --timeout duration     Maximum detonation timeout (default 15s)
+  --isolate mode         Run on the host (default) or use docker with networking off
+  --image name           Preloaded local Linux image for --isolate docker
   --watch-reads          Add advisory canary access time hints (no risk points)
   --allow-host host      Allow outbound requests to host (repeatable or comma-separated)
   --format string        Report format: terminal, json, sarif, or html (default "terminal")
@@ -860,8 +870,9 @@ Flags:
   --explain              Explain score, evidence type and review steps
   --verbose              Include terminal metadata or static evidence in HTML
 
-Example:
-  baitbox detonate -- baitbox __demo-mcp clean-calculator-mcp
+Examples:
+  baitbox detonate -- ./baitbox __demo-mcp clean-calculator-mcp
+  baitbox detonate --isolate docker --image local-server:reviewed -- /app/server
 `)
 }
 
@@ -885,6 +896,8 @@ Flags:
   --verbose              Include terminal metadata or static evidence in HTML
 
 Examples:
+  baitbox scan --batch --format html --output review.html ./first ./second
+  baitbox scan --baseline previous.json --explain ./project
   baitbox scan ./path/to/SKILL.md
   baitbox scan https://github.com/owner/repo/tree/main/skills/my-skill
 `)

@@ -35,6 +35,18 @@ inputs:
     description: "Minimum verdict that fails the workflow step: 'suspicious' or 'malicious'."
     required: false
     default: "malicious"
+  isolate:
+    description: "MCP execution mode. Use host only for trusted commands, or docker for local images without networking."
+    required: false
+    default: "host"
+  image:
+    description: "Preloaded Linux image for Docker isolation. No registry pull."
+    required: false
+    default: ""
+  watch-reads:
+    description: "Record advisory vault access time changes in detonate mode."
+    required: false
+    default: "false"
   command:
     description: "Trusted MCP executable and space-separated arguments for detonate. No shell interpolation."
     required: false
@@ -81,6 +93,9 @@ runs:
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_OUTPUT_FILE: ${{ inputs.output-file }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_ISOLATE: ${{ inputs.isolate }}
+        INPUT_IMAGE: ${{ inputs.image }}
+        INPUT_WATCH_READS: ${{ inputs.watch-reads }}
         INPUT_COMMAND: ${{ inputs.command }}
       run: |
         set -euo pipefail
@@ -135,12 +150,29 @@ runs:
           CMD+=("--output" "${OUTPUT}")
         fi
         if [ "${INPUT_MODE}" = "scan" ]; then
+          if [ "${INPUT_ISOLATE}" != host ] || [ -n "${INPUT_IMAGE}" ] || [ "${INPUT_WATCH_READS}" != false ]; then
+            echo "::error::Isolation and read hints require detonate mode."
+            exit 1
+          fi
           CMD+=("--" "${INPUT_TARGET}")
         else
           if [ -z "${INPUT_COMMAND}" ]; then
             echo "::error::Input 'command' is required when mode is 'detonate'."
             exit 1
           fi
+          if [[ "${INPUT_COMMAND}" == *$'\n'* || "${INPUT_COMMAND}" == *$'\r'* ]]; then
+            echo "::error::Expected a single command line."
+            exit 1
+          fi
+          CMD+=("--isolate" "${INPUT_ISOLATE}")
+          if [ -n "${INPUT_IMAGE}" ]; then
+            CMD+=("--image" "${INPUT_IMAGE}")
+          fi
+          case "${INPUT_WATCH_READS}" in
+            true) CMD+=("--watch-reads") ;;
+            false) ;;
+            *) echo "::error::Invalid watch-reads input."; exit 1 ;;
+          esac
           CMD+=("--")
           read -r -a DETONATE_ARGS <<< "${INPUT_COMMAND}"
           CMD+=("${DETONATE_ARGS[@]}")
