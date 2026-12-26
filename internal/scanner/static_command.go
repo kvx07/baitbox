@@ -13,7 +13,12 @@ const (
 )
 
 var (
-	shellInvocation = regexp.MustCompile(`(?:^|[\n;|&(])[ \t]*(?:(?:exec|command|builtin|sudo|env)[ \t]+)?` +
+	// Match only command positions. Wrappers may consume flags and option
+	// values, but never arbitrary positional words (e.g. env echo sh -c).
+	shellInvocation = regexp.MustCompile(`(?:^|[\n;|&(])[ \t]*` +
+		`(?:(?:if|then|else|elif|while|until|do|!|\{|time|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^ \t;|&]*))\s+|` +
+		`(?:(?:/\w+)*/)?(?:exec|command|builtin|sudo|env|nohup|xargs|timeout|nice|setsid)\s+` +
+		`(?:(?:-(?:[uagnpI]|-user|-group)\s+\S+|--?[\w=.-]+|\d+(?:\.\d+)?[smhd]?)\s+)*)*` +
 		`(?:eval(?:[ \t]+--)?|` + shellProgram + `[ \t]+(?:` + otherFlag + `[ \t]+)*` + commandFlag + `)[ \t]+$`)
 	shellExecutable = regexp.MustCompile(`^['"\x60]` + shellProgram + `['"\x60]$`)
 	shellOtherFlag  = regexp.MustCompile(`^['"\x60]` + otherFlag + `['"\x60]$`)
@@ -25,7 +30,7 @@ var (
 // Only the command slot of a shell invocation interprets redirections. Later
 // arguments to sh -c, for example, are positional parameters.
 func (lang syntax) commandArgument(prefix, literal string) bool {
-	if lang == shellScript {
+	if lang == shellScript || lang == powerShell {
 		return shellInvocation.MatchString(prefix)
 	}
 	if lang == mixed && shellInvocation.MatchString(prefix) {

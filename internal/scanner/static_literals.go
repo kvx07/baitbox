@@ -112,9 +112,44 @@ func (stack *jsxStack) literalEnd(s string, i, depth int, prefix []byte) int {
 		return i
 	}
 	close := "</" + s[i+1:j] + ">"
-	if !strings.Contains(s[j:], close) {
+	if !hasJSXClose(s[j:], close) {
 		return i
 	}
 	*stack = append(*stack, jsxElement{close: close, depth: depth, inTag: true})
 	return j
+}
+
+// A TypeScript assertion or arrow type can precede a closing tag inside
+// code. Check potential closers in the JS lexical view, while allowing
+// ordinary JSX child text (URLs, apostrophes, and double slashes).
+func hasJSXClose(s, close string) bool {
+	if !strings.Contains(s, close) {
+		return false
+	}
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], close) {
+			return true
+		}
+		switch s[i] {
+		case '"', '\'', '`':
+			if i > 0 && s[i] == '\'' && identifier(s[i-1]) {
+				break
+			}
+			end := javaScript.literalEnd(s, i)
+			if end < len(s) || s[end-1] == s[i] {
+				i = end
+				continue
+			}
+		case '/':
+			// Outside a JS statement a slash pair is valid JSX text.
+			if (strings.Contains(s[:i], ";") || strings.Contains(s[:i], "=>")) && (i == 0 || s[i-1] != ':') {
+				if end := javaScript.commentEnd(s, i); end > i {
+					i = end
+					continue
+				}
+			}
+		}
+		i++
+	}
+	return false
 }

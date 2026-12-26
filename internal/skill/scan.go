@@ -273,6 +273,9 @@ func (r *ScanResult) inspect(ctx context.Context, content, location string, fenc
 		return
 	}
 	var syn blockSyntax
+	if (ext == ".md" || ext == ".mdx") && (lang == "" || proseFence[lang]) {
+		maskNavigationRows(src)
+	}
 	if fenceLine > 0 {
 		syn = fenceSyntax(ctx, lang, location, src)
 		if ctx.Err() != nil {

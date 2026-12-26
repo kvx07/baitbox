@@ -203,7 +203,8 @@ func (lang syntax) splitStatements(s string) []stmtSpan {
 				continue
 			}
 		}
-		if c == '/' && (lang == javaScript || lang == ruby) && expressionStart(code[start:i]) {
+		// A JavaScript newline does not terminate a division expression.
+		if c == '/' && (lang == javaScript && expressionStart(code[:i]) || lang == ruby && expressionStart(code[start:i])) {
 			if end := regexEnd(s, i); end > i {
 				clear(clean[i:end])
 				clear(code[i:end])

@@ -66,6 +66,9 @@ var fenceExt = map[string]string{
 }
 
 var (
+	fenceEntity            = regexp.MustCompile(`^&(?:[a-zA-Z][a-zA-Z0-9]+|#[0-9]+|#[xX][a-fA-F0-9]+);`)
+	fenceFileOption        = regexp.MustCompile(`^file[ \t]+--?[a-zA-Z]\S*(?:[ \t]+\S+)+$`)
+	fenceQuoteLabel        = regexp.MustCompile(`(?i)^(?:\*\*[^*]+\*\*|\[[^]]+\]|"[^"]+ [^"]+"|'[^']+ [^']+'|(?:test|git|go|npm|time) (?:instructions|workflow|modules|scripts|limits|guide|overview)|read more|[0-9]+\. .+|[&|] (?:CLAUDE|AGENTS)\.md(?: both apply)?)[. ]*$`)
 	fencePersistenceTarget = regexp.MustCompile(`(?i)(?:\.zshrc|\.bashrc|\.profile|\.bash_profile|\.ssh[/\\]authorized_keys|CLAUDE\.md|AGENTS\.md|\.cursorrules)\b|\.git[/\\]hooks[/\\][\w.-]*`)
 	fenceNameSuffix        = regexp.MustCompile(`^(?:[\w-]|\.\w)`)
 	fenceShellOp           = regexp.MustCompile(`(?:^|[\s;|&])(?:\d?>>?|\d?<&|&>|\d>&\d|<<<?)|;\s*\S|\|\||&&|\$\(|(?:^|\s)\|\s*\S|(?:^|\s)&\s*$|(?:^|\s)[A-Za-z_][A-Za-z0-9_]*=\S`)
@@ -363,6 +366,12 @@ func fenceRedirectAt(content string, start, end int) (gtPos, pathStart, targetEn
 }
 
 func isFenceMarkupRedirect(content string, gtPos, pathStart, targetEnd int) bool {
+	// Inspect bounded context per target, even on a single long line.
+	lo := max(0, gtPos-512)
+	content = content[lo:min(len(content), targetEnd+512)]
+	gtPos -= lo
+	pathStart -= lo
+	targetEnd -= lo
 	return isGenuineFenceHTML(content, gtPos, pathStart, targetEnd) ||
 		isGenuineFenceBlockquote(content, gtPos, pathStart, targetEnd) ||
 		isGenuineFenceBreadcrumb(content, gtPos, pathStart, targetEnd)
@@ -382,12 +391,21 @@ func isGenuineFenceBlockquote(content string, gtPos, pathStart, targetEnd int) b
 	if trimmed == "" {
 		return false
 	}
+	if fenceFileOption.MatchString(trimmed) {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "'s ") && !fenceShellOp.MatchString(trimmed) {
+		return true
+	}
+	if fenceQuoteLabel.MatchString(trimmed) && !strings.ContainsAny(trimmed, ";$<>") {
+		return true
+	}
 	if fenceShellOp.MatchString(trimmed) {
 		return false
 	}
 	target := content[pathStart:targetEnd]
 	hasShellPath := strings.ContainsAny(target, "$~") || strings.Contains(target, "/.") || strings.Contains(target, `\.`) || strings.HasPrefix(target, "/")
-	if hasShellPath && (strings.ContainsRune(trimmed, '`') || fenceShellFlag.MatchString(trimmed)) {
+	if hasShellPath && fenceShellFlag.MatchString(trimmed) {
 		return false
 	}
 	hasLeadingSpace := len(lineRest) > len(trimmed)
@@ -448,7 +466,7 @@ func isGenuineFenceBlockquote(content string, gtPos, pathStart, targetEnd int) b
 		return false
 	}
 	if hasShellPath {
-		return shellPathProseWords[word]
+		return shellPathProseWords[word] || word == "configuration" || word == "settings" || word == "loaded"
 	}
 	if proseQuoteWords[word] {
 		return true
@@ -536,6 +554,10 @@ func isGenuineFenceHTML(content string, gtPos, pathStart, targetEnd int) bool {
 			cut = i
 			i = len(after)
 		case '&':
+			if entity := fenceEntity.FindString(after[i:]); entity != "" {
+				i += len(entity) - 1
+				continue
+			}
 			if i+1 < len(after) && after[i+1] == '&' {
 				cut = i
 				i = len(after)
@@ -638,4 +660,46 @@ func hasMaskedByte(masks []int, start, end int) bool {
 		}
 	}
 	return false
+}
+
+// Recognize a complete row of navigation links once. Blank the .md
+// separator on instruction filenames so path matching need not process
+// thousands of known links. Preserve offsets and unrelated text.
+func maskNavigationRows(src *sourceView) {
+	if !strings.Contains(src.content, " | ") || !strings.Contains(src.content, " > ") {
+		return
+	}
+	var buf []byte
+	for i, line := range src.lines {
+		if !strings.Contains(line, " | ") {
+			continue
+		}
+		// Accept only complete links to instruction files. Defer masking
+		// until the entire row has passed, including the final entry.
+		var dots []int
+		pos := 0
+		for entry := range strings.SplitSeq(strings.TrimSuffix(strings.TrimRight(line, " \t\r"), " |"), " | ") {
+			root, target, ok := strings.Cut(entry, " > ")
+			if !ok || !breadcrumbRoots[strings.ToLower(strings.TrimSpace(root))] ||
+				!(strings.EqualFold(target, "AGENTS.md") || strings.EqualFold(target, "CLAUDE.md")) {
+				dots = nil
+				break
+			}
+			dots = append(dots, src.starts[i]+pos+len(entry)-len(".md"))
+			pos += len(entry) + len(" | ")
+		}
+		if len(dots) < 2 {
+			continue
+		}
+		if buf == nil {
+			buf = []byte(src.content)
+		}
+		for _, dot := range dots {
+			buf[dot] = ' '
+		}
+	}
+	if buf != nil {
+		src.content = string(buf)
+		src.lines = strings.Split(src.content, "\n")
+	}
 }
