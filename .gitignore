@@ -1,0 +1,12 @@
+# Binaries
+/baitbox
+*.exe
+*.test
+*.out
+coverage.txt
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
