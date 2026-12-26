@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -362,6 +361,11 @@ func buildCloneArgs(target *Target, destDir string) []string {
 func Fetch(ctx context.Context, raw string) (*Fetched, error) {
 	target, err := ParseURL(raw)
 	if err != nil {
+		// A parser error may embed the entire input, even if the URL
+		// could not be decoded well enough to redact its components.
+		if strings.ContainsAny(raw, "@?#") {
+			return nil, errors.New("invalid remote URL, repository or subpath")
+		}
 		return nil, err
 	}
 	return fetchTarget(ctx, target)
@@ -425,9 +429,8 @@ func fetchTarget(ctx context.Context, target *Target) (*Fetched, error) {
 	}
 	procgroup.Prepare(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
+	// Git stderr may contain credentials, server-controlled text and
+	// unbounded progress output. Keep only the local process status.
 	err = cmd.Run()
 	// On Windows taskkill requires a live parent and is only used on cancellation.
 	if cmd.Process != nil && runtime.GOOS != "windows" {
@@ -435,14 +438,10 @@ func fetchTarget(ctx context.Context, target *Target) (*Fetched, error) {
 	}
 	if err != nil {
 		_ = cleanup()
-		msg := strings.TrimSpace(stderr.String())
-		if len(msg) > 512 {
-			msg = msg[:512] + "..."
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		if msg != "" {
-			return nil, fmt.Errorf("git clone failed: %w: %s", err, msg)
-		}
-		return nil, fmt.Errorf("git clone failed: %w", err)
+		return nil, fmt.Errorf("git clone failed, check repository access and ref: %w", err)
 	}
 
 	scanPath, err := resolveContainedPath(resolvedRoot, target.Subpath)

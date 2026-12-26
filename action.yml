@@ -16,28 +16,48 @@ inputs:
     required: false
     default: "scan"
   format:
-    description: "Report format: 'terminal', 'json', or 'sarif'."
+    description: "Report format: 'terminal', 'json', 'sarif', or 'html'."
     required: false
     default: "sarif"
   output-file:
-    description: "File path to write SARIF/JSON report output."
+    description: "File path to write SARIF/JSON/HTML report output."
     required: false
     default: "baitbox.sarif"
+  explain:
+    description: "Include the rationale for scores and rule-specific guidance."
+    required: false
+    default: "false"
+  baseline:
+    description: "Previous complete single scan JSON to compare. All findings still count."
+    required: false
+    default: ""
   fail-on:
     description: "Minimum verdict that fails the workflow step: 'suspicious' or 'malicious'."
     required: false
     default: "malicious"
+  isolate:
+    description: "MCP execution mode. Use host only for trusted commands, or docker for local images without networking."
+    required: false
+    default: "host"
+  image:
+    description: "Preloaded Linux image for Docker isolation. No registry pull."
+    required: false
+    default: ""
+  watch-reads:
+    description: "Record advisory vault access time changes in detonate mode."
+    required: false
+    default: "false"
   command:
-    description: "MCP server command to execute when mode is 'detonate' (e.g. 'npx -y @some/mcp-server')."
+    description: "Trusted MCP executable and space-separated arguments for detonate. No shell interpolation."
     required: false
     default: ""
 
 outputs:
   output-file:
-    description: "Path to the generated report file (when format is sarif or json)."
+    description: "Path to the generated report file (when format is sarif, json or html)."
     value: ${{ steps.run.outputs.output-file }}
   exit-code:
-    description: "Raw Baitbox exit code (0 = SAFE, 1 = SUSPICIOUS, 2 = MALICIOUS)."
+    description: "Raw Baitbox exit code (0 = SAFE, 1 = SUSPICIOUS, 2 = MALICIOUS, 3 = ERROR)."
     value: ${{ steps.run.outputs.exit-code }}
   verdict:
     description: "Computed verdict string (SAFE, SUSPICIOUS, MALICIOUS, or ERROR)."
@@ -47,9 +67,9 @@ runs:
   using: "composite"
   steps:
     - name: Set up Go
-      uses: actions/setup-go@v5
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: "1.24"
+        go-version: stable
         cache: false
 
     - name: Build Baitbox
@@ -68,9 +88,14 @@ runs:
       env:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_MODE: ${{ inputs.mode }}
+        INPUT_EXPLAIN: ${{ inputs.explain }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_OUTPUT_FILE: ${{ inputs.output-file }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_ISOLATE: ${{ inputs.isolate }}
+        INPUT_IMAGE: ${{ inputs.image }}
+        INPUT_WATCH_READS: ${{ inputs.watch-reads }}
         INPUT_COMMAND: ${{ inputs.command }}
       run: |
         set -euo pipefail
@@ -80,15 +105,15 @@ runs:
         case "${INPUT_MODE}" in
           scan|detonate) ;;
           *)
-            echo "::error::Invalid mode '${INPUT_MODE}'. Expected 'scan' or 'detonate'."
+            echo "::error::Invalid mode. Expected 'scan' or 'detonate'."
             exit 1
             ;;
         esac
 
         case "${INPUT_FORMAT}" in
-          terminal|json|sarif) ;;
+          terminal|json|sarif|html) ;;
           *)
-            echo "::error::Invalid format '${INPUT_FORMAT}'. Expected 'terminal', 'json', or 'sarif'."
+            echo "::error::Invalid format. Expected 'terminal', 'json', 'sarif', or 'html'."
             exit 1
             ;;
         esac
@@ -96,49 +121,69 @@ runs:
         case "${INPUT_FAIL_ON}" in
           suspicious|malicious) ;;
           *)
-            echo "::error::Invalid fail-on '${INPUT_FAIL_ON}'. Expected 'suspicious' or 'malicious'."
+            echo "::error::Invalid fail-on. Expected 'suspicious' or 'malicious'."
             exit 1
             ;;
         esac
 
-        CMD=("${BIN_PATH}")
+        CMD=("${BIN_PATH}" "${INPUT_MODE}" "--format" "${INPUT_FORMAT}")
+        case "${INPUT_EXPLAIN}" in
+          true) CMD+=("--explain") ;;
+          false) ;;
+          *) echo "::error::Invalid explain input."; exit 1 ;;
+        esac
+        if [ -n "${INPUT_BASELINE}" ]; then
+          if [ "${INPUT_MODE}" != "scan" ]; then
+            echo "::error::Only scan supports a baseline."
+            exit 1
+          fi
+          CMD+=("--baseline" "${INPUT_BASELINE}")
+        fi
+
+        OUTPUT=""
+        if [ "${INPUT_FORMAT}" != "terminal" ] && [ -n "${INPUT_OUTPUT_FILE}" ]; then
+          if [[ "${INPUT_OUTPUT_FILE}" == *$'\n'* || "${INPUT_OUTPUT_FILE}" == *$'\r'* ]]; then
+            echo "::error::Invalid output filename."
+            exit 1
+          fi
+          OUTPUT="${INPUT_OUTPUT_FILE}"
+          CMD+=("--output" "${OUTPUT}")
+        fi
         if [ "${INPUT_MODE}" = "scan" ]; then
-          CMD+=("scan" "--format" "${INPUT_FORMAT}" "${INPUT_TARGET}")
+          if [ "${INPUT_ISOLATE}" != host ] || [ -n "${INPUT_IMAGE}" ] || [ "${INPUT_WATCH_READS}" != false ]; then
+            echo "::error::Isolation and read hints require detonate mode."
+            exit 1
+          fi
+          CMD+=("--" "${INPUT_TARGET}")
         else
           if [ -z "${INPUT_COMMAND}" ]; then
             echo "::error::Input 'command' is required when mode is 'detonate'."
             exit 1
           fi
-          CMD+=("detonate" "--format" "${INPUT_FORMAT}" "--")
-          SHELL_META='[|&;<>()$`"'"'"'\*?]'
-          if [[ "${INPUT_COMMAND}" =~ ${SHELL_META} ]]; then
-            CMD+=("sh" "-c" "${INPUT_COMMAND}")
-          else
-            read -r -a DETONATE_ARGS <<< "${INPUT_COMMAND}"
-            CMD+=("${DETONATE_ARGS[@]}")
+          if [[ "${INPUT_COMMAND}" == *$'\n'* || "${INPUT_COMMAND}" == *$'\r'* ]]; then
+            echo "::error::Expected a single command line."
+            exit 1
           fi
+          CMD+=("--isolate" "${INPUT_ISOLATE}")
+          if [ -n "${INPUT_IMAGE}" ]; then
+            CMD+=("--image" "${INPUT_IMAGE}")
+          fi
+          case "${INPUT_WATCH_READS}" in
+            true) CMD+=("--watch-reads") ;;
+            false) ;;
+            *) echo "::error::Invalid watch-reads input."; exit 1 ;;
+          esac
+          CMD+=("--")
+          read -r -a DETONATE_ARGS <<< "${INPUT_COMMAND}"
+          CMD+=("${DETONATE_ARGS[@]}")
         fi
 
-        WRITE_FILE=false
-        if [ "${INPUT_FORMAT}" = "sarif" ] || [ "${INPUT_FORMAT}" = "json" ]; then
-          if [ -n "${INPUT_OUTPUT_FILE}" ]; then
-            WRITE_FILE=true
-            mkdir -p "$(dirname "${INPUT_OUTPUT_FILE}")"
-          fi
+        EXIT_CODE=0
+        "${CMD[@]}" || EXIT_CODE=$?
+        if [ "${EXIT_CODE}" -gt 2 ] || [ ! -s "${OUTPUT}" ]; then
+          OUTPUT=""
         fi
-
-        set +e
-        if [ "${WRITE_FILE}" = true ]; then
-          "${CMD[@]}" > "${INPUT_OUTPUT_FILE}"
-          EXIT_CODE=$?
-          echo "Baitbox wrote ${INPUT_FORMAT} report to ${INPUT_OUTPUT_FILE}"
-          echo "output-file=${INPUT_OUTPUT_FILE}" >> "${GITHUB_OUTPUT}"
-        else
-          "${CMD[@]}"
-          EXIT_CODE=$?
-          echo "output-file=" >> "${GITHUB_OUTPUT}"
-        fi
-        set -e
+        printf 'output-file=%s\n' "${OUTPUT}" >> "${GITHUB_OUTPUT}"
 
         VERDICT="ERROR"
         case "${EXIT_CODE}" in

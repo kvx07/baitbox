@@ -2,6 +2,8 @@ package skill
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"sort"
 	"strconv"
 	"strings"
@@ -248,6 +250,9 @@ func (r *ScanResult) recordSource(src *sourceView, first, last int, f types.Find
 	if src.fenceLine > 0 {
 		f.Location = src.location + ":" + strconv.Itoa(start)
 	}
+	if strings.Contains(src.location, ":") {
+		metadata(&f)["source_path"] = src.location
+	}
 	metadata(&f)["start_line"] = strconv.Itoa(start)
 	f.Metadata["end_line"] = strconv.Itoa(end)
 	idx := r.recordFinding(f, key)
@@ -275,6 +280,10 @@ func boundEvidence(f *types.Finding) {
 		right++
 	}
 	f.Evidence = evidence[:left] + marker + evidence[right:]
+	// Comparisons must distinguish different middle sections even when
+	// the two displayed excerpts happen to be identical.
+	digest := sha256.Sum256([]byte(evidence))
+	metadata(f)["evidence_sha256"] = hex.EncodeToString(digest[:])
 	metadata(f)["evidence_truncated"] = "true"
 	f.Metadata["evidence_original_bytes"] = strconv.Itoa(len(evidence))
 }

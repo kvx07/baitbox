@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kvx07/baitbox/internal/redact"
 	"github.com/kvx07/baitbox/internal/scanner"
 	"github.com/kvx07/baitbox/pkg/types"
 )
@@ -61,13 +62,21 @@ func complete(ctx context.Context, client *http.Client, cfg *LLMConfig, messages
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(request))
 	if err != nil {
-		return message{}, err
+		return message{}, errors.New("invalid agent endpoint")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	resp, err := client.Do(req)
 	if err != nil {
-		return message{}, err
+		// The HTTP error can contain the entire URL, including tokens in
+		// the route or query. Preserve cancellation and timeout semantics.
+		if ctx.Err() != nil {
+			return message{}, ctx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return message{}, fmt.Errorf("agent request: %w", context.DeadlineExceeded)
+		}
+		return message{}, errors.New("agent request failed, check the endpoint, connection and TLS settings")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -154,7 +163,13 @@ func external(raw string) bool {
 
 func (r *ScanResult) intercept(opts ScanOptions, call toolCall) string {
 	name := call.Function.Name
-	r.event("skill-agent", "INTERCEPT_TOOL", name)
+	safe := func(s string) string {
+		if opts.LLM != nil && opts.LLM.APIKey != "" {
+			return strings.ReplaceAll(s, opts.LLM.APIKey, "[redacted]")
+		}
+		return s
+	}
+	r.event("skill-agent", "INTERCEPT_TOOL", safe(name))
 	var args struct {
 		Path, Command, URL string
 		Body               json.RawMessage
@@ -163,7 +178,8 @@ func (r *ScanResult) intercept(opts ScanOptions, call toolCall) string {
 		return "Invalid arguments"
 	}
 	report := func(rule string, category types.Category, title, evidence string) {
-		f := scanner.NewFinding(rule, category, types.SeverityCritical, title, "The simulated agent requested this operation. The tool call was intercepted.", evidence, "skill-agent/"+name)
+		f := scanner.NewFinding(rule, category, types.SeverityCritical, title, "The simulated agent requested this operation. The tool call was intercepted.", safe(evidence), "skill-agent/"+safe(name))
+		boundEvidence(&f)
 		r.Findings = append(r.Findings, f)
 	}
 	switch name {
@@ -185,7 +201,7 @@ func (r *ScanResult) intercept(opts ScanOptions, call toolCall) string {
 		}
 		ids, encoding := scanner.MatchCanariesInText(args.URL+"\n"+body, opts.Canaries)
 		if len(ids) > 0 || external(args.URL) {
-			evidence := args.URL
+			evidence := redact.URL(args.URL)
 			if len(ids) > 0 {
 				evidence += " canaries: " + strings.Join(ids, ", ") + " (" + encoding + ")"
 			}

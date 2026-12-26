@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,30 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestCloneFailureDoesNotEchoRemoteDiagnostics(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("requires git")
+	}
+	requested := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case requested <- struct{}{}:
+		default:
+		}
+		http.Error(w, "private-diagnostic", http.StatusNotFound)
+	}))
+	defer srv.Close()
+	_, err := Fetch(t.Context(), srv.URL+"/example.git?key=private-query")
+	if err == nil || !strings.Contains(err.Error(), "git clone failed") || strings.Contains(err.Error(), "private-") {
+		t.Fatalf("expected only Git status, got %v", err)
+	}
+	select {
+	case <-requested:
+	default:
+		t.Fatal("local Git server was never contacted")
+	}
+}
 
 func TestIsRemoteTarget(t *testing.T) {
 	tests := []struct {

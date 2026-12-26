@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="generator" content="BAITBOX OFFLINE REPORT">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; style-src 'nonce-{{.Nonce}}'; script-src 'nonce-{{.Nonce}}'">
+<title>Baitbox · Security report</title>
+<style nonce="{{.Nonce}}">
+:root {
+  color-scheme:light;
+  --paper:#f5f7f7; --ink:#102f34; --dim:#546b71; --edge:#dce5e5; --accent:#006c60;
+  --mono:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+a{color:inherit;text-decoration:none}
+button,select,input{font:inherit;color:inherit;min-width:0}
+button,select,summary{cursor:pointer}
+button{background:transparent;border:0}
+h1,h2,h3,h4,p{margin:0}
+h1,h2,h3{letter-spacing:-.035em;line-height:1.18}
+h1{font-size:clamp(29px,3.1vw,40px)}
+h2{font-size:24px}
+h3{font-size:17px}
+b,strong,h1,h2,h3,h4{font-weight:650}
+:focus-visible{outline:3px solid #08ad92;outline-offset:3px}
+[hidden],.js-only{display:none!important}
+.interactive .js-only:not([hidden]){display:flex!important}
+svg{flex:none;display:block}
+.wrap{width:min(1220px,92%);margin:0 auto}
+.top,.brand,.hstack,.hero,.split,.target,.stats,.tabs,.tools,.side-head,.filter,.trail,.stamp,.tag,.counts,.finding summary,.risk,.network{display:flex;align-items:center}
+.hstack,.brand,.tools,.counts{gap:10px}
+.top,.hero,.split,.side-head,.filter{justify-content:space-between;gap:18px}
+header{background:#0d3034;color:white}
+.top{height:72px}
+.brand{font-size:23px;font-weight:690;letter-spacing:-1px}
+.brand em{font:12px var(--mono);letter-spacing:0;color:#b7cbcb;margin-left:5px}
+.stamp{gap:8px;color:#c8e2df;font-size:13px}
+.print{padding:7px 14px;gap:8px;border-radius:7px;border:1px solid #436164;color:white;align-items:center;font-size:13px;margin-left:13px}
+.print:hover{background:#25464a}
+.hero{margin:38px 0 26px;align-items:end}
+.muted,.caption,.lede,.timestamp,.meta,footer,.description{color:var(--dim)}
+.caption,.meta,.timestamp,.count,.tools,.tag,.score,.label,small{font-size:13px}
+.caption,.timestamp,code,.score,.rule,.badge,.metric b,.rating,.tag,.count,.marker,.duration,.event-time,.source,.filter select{font-variant-numeric:tabular-nums}
+code,.timestamp,.score,.rule,.badge,.tag,.label,.marker,.event-time,.source{font-family:var(--mono)}
+.label,.tag,.source,.rule,.badge{letter-spacing:.055em;font-size:11.5px;font-weight:600;text-transform:uppercase}
+.duration{text-transform:none}
+.label{color:var(--accent);display:block;margin-bottom:8px;letter-spacing:.13em}
+.timestamp{margin-bottom:3px}
+.stats{background:#fff;border:1px solid var(--edge);border-radius:14px;overflow:hidden;padding:21px 0;margin-bottom:29px}
+.metric{flex:1;min-width:0;padding:0 clamp(15px,2.25vw,36px)}
+.metric+.metric{border-left:1px solid var(--edge)}
+.metric span{display:flex;align-items:center;gap:7px;color:var(--dim);font-size:14px;font-weight:500}
+.metric b{display:block;font-size:34px;letter-spacing:-.045em;line-height:1.15;margin-top:6px}
+.MALICIOUS,.CRITICAL{--tone:#b53231;--tint:#ffebe8;--dot:#e0524b}
+.SUSPICIOUS,.HIGH{--tone:#965408;--tint:#fff2dc;--dot:#dc8a25}
+.SAFE,.LOW{--tone:#007457;--tint:#dff7ec;--dot:#15a27f}
+.INCOMPLETE,.INFO{--tone:#4f616b;--tint:#edf1f4;--dot:#82959d}
+.MEDIUM{--tone:#784cab;--tint:#f3ecff;--dot:#9164bf}
+.dot{height:9px;width:9px;flex:none;border-radius:100%;background:var(--dot)}
+.layout{display:grid;grid-template-columns: minmax(274px,29%) minmax(0,1fr);align-items:start;gap:25px}
+.sidebar,.run{background:#fff;border:1px solid var(--edge);border-radius:14px}
+.sidebar{position:sticky;top:18px;overflow:hidden}
+.side-head{padding:19px 19px 16px;border-bottom:1px solid var(--edge)}
+.count{padding:1px 8px;border-radius:5px;color:#436266;background:#ecf2f1;font-weight:600}
+.target-list{overflow:auto;max-height:60vh;padding:7px}
+.target-controls{padding:10px 14px 4px;align-items:center;gap:8px}
+.target-controls input{flex:1;width:0;border:0;border-bottom:1px solid var(--edge);font-size:14px;padding:7px 1px}
+.target-empty{padding:32px 18px;background:#fff;border:1px solid var(--edge);border-radius:14px;text-align:center}
+.target-empty button{color:var(--accent);font-weight:600;text-decoration:underline}
+.target{padding:14px 12px;gap:12px;border-radius:9px;scroll-margin:15px}
+.target+.target{margin-top:2px}
+.target:hover{background:var(--paper)}
+.target[aria-current]{background:#e6f5f1;box-shadow:inset 3px 0 #078874}
+.target .target-title{min-width:0;flex:1}
+.target-title strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.012em;font-size:14px}
+.target-title small{display:block;margin-top:2px;color:var(--dim)}
+.score{color:var(--tone);font-weight:700}
+.run{overflow:hidden;min-width:0;scroll-margin:16px}
+.run+.run{margin-top:20px}
+.interactive .run{margin-top:0}
+.intro,.section{padding:25px 28px}
+.intro .split{align-items:start}
+.intro .label{margin-bottom:7px}
+h2,.intro .split>div:first-child,.finding summary strong,.where,.description,.event-description,.network,.source,code{overflow-wrap:anywhere;min-width:0}
+.risk{flex-direction:column;align-items:end;gap:5px;flex:none}
+.badge,.tag{display:inline-flex;align-items:center;gap:6px;border-radius:5px;line-height:1.6;padding:3px 9px;color:var(--tone);background:var(--tint)}
+.rating{font-size:26px;color:var(--ink);font-weight:680;line-height:1.2;letter-spacing:-.04em}
+.rating small{color:var(--dim);letter-spacing:0;font-weight:450}
+.intro .lede{margin-top:8px;font-size:14px}
+.insight{display:flex;align-items:flex-start;gap:10px;padding:13px 15px;border:1px solid var(--edge);background:#f7fafa;border-radius:9px;margin-top:17px;font-size:14px}
+.insight svg{margin-top:1px;color:var(--accent)}
+.insight small{display:block;color:var(--dim);margin-top:3px}
+.cover{display:flex;flex-wrap:wrap;gap:5px 17px;font-size:13px;margin-top:12px;color:var(--dim)}
+.cover b{color:var(--ink)}
+.cover details{max-width:100%}
+.tabs{padding:0 28px;border-bottom:1px solid var(--edge);gap:27px}
+.tabs button{padding:0 0 13px;border-bottom:3px solid transparent;display:flex;align-items:center;gap:8px;color:var(--dim);font-weight:600}
+.tabs button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+.tabs button[aria-pressed=true] .count{background:#dff3ee;color:var(--accent)}
+.section{border-top:1px solid var(--edge)}
+.interactive .section{border-top:0;padding-top:20px}
+.filter{padding:0 0 14px;gap:10px;flex-wrap:wrap}
+.search{flex:1;display:flex;gap:8px;color:var(--dim);min-width:130px;align-items:center;border-bottom:1px solid var(--edge)}
+.search input{min-width:0;flex:1;border:0;padding:7px 1px;font-size:14px;color:var(--ink)}
+.search input::placeholder{color:#60787c}
+.filter select,.target-controls select{border:1px solid var(--edge);background:white;border-radius:6px;padding:6px 10px;font-size:13px}
+.finding{border:1px solid var(--edge);border-radius:10px;margin-top:10px;overflow:hidden}
+.finding:first-of-type{margin-top:0}
+.finding summary{flex-wrap:wrap;gap:10px;padding:16px;list-style:none;line-height:1.4}
+summary::-webkit-details-marker{display:none}
+.finding summary:hover{background:#f8fafa}
+.finding summary strong{flex:1;min-width:130px}
+.finding summary svg{color:var(--dim)}
+.finding[open] summary svg{transform:rotate(180deg)}
+.rule{color:var(--dim);letter-spacing:0;font-size:12px}
+.tag{font-size:11px;padding:2px 7px}
+.inner{padding:0 17px 17px;font-size:14px}
+.where{font:12.5px/1.6 var(--mono);display:inline-block;color:#34545a;border-radius:5px;padding:4px 8px;margin-bottom:9px;background:#edf3f3;max-width:100%}
+.excerpt{display:block;white-space:pre-wrap;padding:12px;background:var(--paper);border-radius:5px;font-size:13px;margin-top:10px}
+.guidance{margin-top:12px;border-left:3px solid #77c7b7;padding-left:12px}
+.guidance b{color:var(--accent)}
+.trail{gap:8px;margin-top:13px;flex-wrap:wrap;font-size:12px;color:var(--dim)}
+.trail span+span:before{content:'·';padding-right:8px}
+.empty{padding:24px 10px;text-align:center;color:var(--dim)}
+.events{list-style:none;padding:0;margin:7px 0 0}
+.events li,.network{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:baseline;border-top:1px solid var(--edge);padding:13px 0;gap:11px}
+.network{grid-template-columns:90px minmax(0,1fr)}
+.network small,.event-time{color:var(--dim);font-size:12px}
+.event-description{display:flex;gap:5px 12px;flex-wrap:wrap;align-items:baseline;font-size:14px}
+.event-description small{flex-basis:100%;color:var(--dim)}
+.source{color:var(--accent)}
+.timeline h3{margin:7px 0 13px}
+.timeline h3:not(:first-child){margin-top:22px}
+footer{font-size:12.5px;padding:21px 0 36px;text-align:center}
+@media(max-width:850px){
+  .layout{grid-template-columns:minmax(0,1fr);gap:16px}
+  .sidebar{position:static}
+  .side-head{padding:13px 15px 3px;border:0}
+  .target-list{display:flex;gap:5px;scroll-snap-type:x proximity}
+  .target{scroll-snap-align:start}
+  .target{flex:1 0 min(260px,85%);padding:10px}
+  .target+.target{margin:0}
+  .metric{padding:0 13px}
+  .stamp{display:none}
+}
+@media(max-width:680px){
+  .top{height:58px}
+  .brand{font-size:20px;gap:7px}
+  .brand em{font-size:11px;margin:0}
+  .print{margin-left:0;padding:6px 10px;gap:5px}
+  .hero{margin:25px 0 18px;display:block}
+  .timestamp{margin-top:9px;font-size:12px}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);padding:0;margin-bottom:15px}
+  .metric{padding:12px}
+  .metric:nth-child(4){border-left:0}
+  .metric:nth-child(n+4){border-top:1px solid var(--edge)}
+  .metric span{font-size:12px;gap:5px}
+  .metric b{font-size:26px;margin-top:4px}
+  .intro,.section{padding:17px}
+  .intro .split{display:block}
+  .risk{flex-direction:row;align-items:center;margin-top:10px;gap:10px}
+  .rating{font-size:19px}
+  .tabs{padding:0 17px;gap:20px}
+  .tabs button{font-size:14px}
+  .insight{padding:11px}
+  .insight svg{display:none}
+  .finding summary{gap:7px 10px;padding:13px}
+  .finding summary strong{order:4;flex-basis:100%}
+  .finding summary svg{margin-left:auto}
+  .inner{padding:0 13px 13px}
+  .search{flex-basis:100%}
+  h2{font-size:21px}
+  .tag{font-size:10px}
+  .events li{grid-template-columns:55px minmax(0,1fr)}
+}
+@media(max-width:370px){.metric{padding:10px 6px}.metric span{font-size:11px}.dot{height:7px;width:7px}.brand em{display:none}}
+@media print{
+  body,header{background:white;color:#102f34}
+  .top{height:46px}
+  .layout,.run[hidden],.section[hidden],.finding[hidden]{display:block!important}
+  .interactive .js-only:not([hidden]),.target-empty,.sidebar,.brand svg,.no-results{display:none!important}
+  .run{margin-bottom:24px}
+  .finding,.intro,.events li,.stats{break-inside:avoid}
+  .section{padding:12px 22px}
+  .wrap{width:100%}
+}
+</style>
+</head>
+<body>
+<header>
+<div class="wrap top">
+  <div class="brand">
+    <svg width="34" height="35" viewBox="0 0 36 36" aria-hidden="true" fill="none" stroke="#62e3c8" stroke-linejoin="round" stroke-width="2.3"><path d="M18 2 33 10.6v15L18 34 3 25.6v-15Z"/><path d="m3 10.6 15 8.5 15-8.5M18 19.1V34M10.5 6.2l15 8.6v6.7l-4 2.3"/></svg>
+    Baitbox <em>v{{.Version}}</em>
+  </div>
+  <div class="tools">
+    <span class="stamp"><svg width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><path d="M3 8h12v8H3zM5 8V6a4 4 0 0 1 8 0v2"/></svg>Offline report</span>
+    <button class="print js-only" type="button"><svg width="16" height="16" viewBox="0 0 18 18" stroke="currentColor" stroke-width="1.4" fill="none" aria-hidden="true"><path d="M4 5V1h10v4M4 13H1V5h16v8h-3M4 10h10v7H4z"/></svg>Print</button>
+  </div>
+</div>
+</header>
+<main class="wrap">
+  <div class="hero"><div><span class="label">Audit summary</span><h1>Security overview</h1></div><div class="timestamp">{{.Date}}</div></div>
+  <section class="stats" aria-label="Report totals">
+    <div class="metric"><span>Targets</span><b>{{len .Runs}}</b></div>
+    <div class="metric"><span>Findings</span><b>{{.Findings}}</b></div>
+    <div class="metric MALICIOUS"><span><i class="dot"></i>Malicious</span><b>{{.Malicious}}</b></div>
+    <div class="metric SUSPICIOUS"><span><i class="dot"></i>Suspicious</span><b>{{.Suspicious}}</b></div>
+    <div class="metric SAFE"><span><i class="dot"></i>Safe</span><b>{{.Safe}}</b></div>
+    <div class="metric INCOMPLETE"><span><i class="dot"></i>Incomplete</span><b>{{.Incomplete}}</b></div>
+  </section>
+  <div class="layout">
+    <nav class="sidebar" aria-label="Inspected targets">
+      <div class="side-head"><h3>Targets</h3><span class="count" aria-live="polite">{{len .Runs}}</span></div>
+      {{if gt (len .Runs) 1}}
+      <div class="target-controls js-only">
+        <input type="search" placeholder="Find a target" aria-label="Find a target" autocomplete="off" spellcheck="false">
+        <select aria-label="Filter by verdict"><option value="">All verdicts</option><option>Malicious</option><option>Suspicious</option><option>Safe</option><option>Incomplete</option></select>
+      </div>
+      {{end}}
+      <div class="target-list">
+      {{range .Runs}}
+        <a class="target {{.Verdict}}" href="#target-{{.Index}}" title="{{.Name}} · {{.Verdict}}" aria-label="{{.Name}}, {{.Verdict}}, {{len .Findings}} findings"><i class="dot"></i>
+          <div class="target-title"><strong>{{.Name}}</strong><small>{{.Kind}} · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</small></div>
+          <span class="score">{{if eq .Verdict "INCOMPLETE"}}—{{else}}{{.Score}}{{end}}</span>
+        </a>
+      {{end}}
+      </div>
+    </nav>
+    <div class="runs" aria-live="polite">
+      <p class="target-empty" hidden>No targets match these filters. <button type="button">Clear filters</button></p>
+    {{range .Runs}}
+      <article class="run {{.Verdict}}" id="target-{{.Index}}" aria-label="{{.Name}}">
+        <div class="intro">
+          <div class="split">
+            <div><span class="label">{{.Kind}} · <span class="duration">{{duration .Duration}}</span></span><h2>{{.Name}}</h2><p class="lede">{{.Summary}}</p></div>
+            <div class="risk"><div class="badge"><i class="dot"></i>{{.Verdict}}</div><div class="rating">{{.Score}}<small> / 100{{if eq .Verdict "INCOMPLETE"}} partial{{end}}</small></div></div>
+          </div>
+          <div class="insight">
+            <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="8.25"/><path d="M10 9v5M10 5.5v2"/></svg>
+            <div>{{.Assessment.Reason}}<small>{{.Assessment.Observed}} observed · {{.Assessment.Simulated}} simulated · {{.Assessment.Heuristic}} heuristic{{if ne .Score .Assessment.DistinctRuleScore}} · Strongest per rule {{.Assessment.DistinctRuleScore}}/100{{end}}</small></div>
+          </div>
+          {{if .Isolation}}<div class="cover"><span>Isolation · <b>{{.Isolation}}</b></span><span>{{.Canaries}} canaries</span>{{if .ReadMonitor}}<span>Access time hints enabled</span>{{end}}</div>{{end}}
+          {{with .Coverage}}<div class="cover"><span><b>{{.FilesScanned}}</b> file{{if ne .FilesScanned 1}}s{{end}} scanned</span><span><b>{{.FilesSkipped}}</b> file{{if ne .FilesSkipped 1}}s{{end}} skipped</span><span><b>{{.DirectoriesSkipped}}</b> {{if eq .DirectoriesSkipped 1}}directory{{else}}directories{{end}} excluded</span>
+          {{if .SkippedByReason}}<details><summary>Reasons</summary>{{range $key,$n:=.SkippedByReason}}<div>{{label $key}} · {{$n}}</div>{{end}}</details>{{end}}</div>{{end}}
+          {{with .Comparison}}<div class="cover"><b>Baseline</b><span>{{.New}} new</span><span>{{.Unchanged}} unchanged</span><span>{{.Absent}} absent</span></div>{{end}}
+        </div>
+        <div class="tabs js-only" role="group" aria-label="Target detail">
+          <button type="button" aria-pressed="true" aria-controls="findings-{{.Index}}">Findings <span class="count">{{len .Findings}}</span></button>
+          <button type="button" aria-pressed="false" aria-controls="timeline-{{.Index}}">Activity <span class="count">{{.ActivityCount}}</span></button>
+        </div>
+        <section class="section findings" id="findings-{{.Index}}" aria-label="Findings">
+          {{if .Findings}}
+          <div class="filter js-only">
+            <label class="search"><svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="5.8"/><path d="m11.5 11.5 5 5"/></svg><input type="search" placeholder="Find a rule or file" aria-label="Filter findings" autocomplete="off" spellcheck="false"></label>
+            <select aria-label="Filter by severity"><option value="">All severities</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option><option>Info</option></select>
+            {{if .Comparison}}<select class="baseline" aria-label="Filter by baseline"><option value="">All findings</option><option value="new">New</option><option value="unchanged">Unchanged</option></select>{{end}}
+          </div>
+          {{range $i,$f:=.Findings}}
+          <details class="finding {{.Severity}}" data-severity="{{.Severity}}" data-state="{{.State}}" {{if eq $i 0}}open{{end}}>
+            <summary><span class="tag">{{.Severity}}</span><strong>{{.Title}}</strong><span class="rule">{{.Rule}}</span>
+            <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><path d="m2.5 5.5 5.5 5 5.5-5"/></svg></summary>
+            <div class="inner">
+              {{if .Location}}<div class="where">{{.Location}}</div>{{end}}
+              <p class="description">{{.Description}}</p>
+              {{if .Evidence}}<code class="excerpt">{{.Evidence}}</code>{{end}}
+              <p class="guidance"><b>Review</b> · {{.Explanation.Guidance}}</p>
+              <div class="trail"><span>{{.Explanation.Basis}}</span><span>{{.Explanation.Confidence}} confidence</span><span>+{{.Explanation.Points}} points</span>{{if .Occurrences}}<span>{{.Occurrences}} occurrences</span>{{end}}{{if .State}}<span>Baseline · {{.State}}</span>{{end}}</div>
+              <small class="muted">{{.Explanation.ConfidenceReason}}</small>
+            </div>
+          </details>
+          {{end}}
+          <p class="empty no-results" hidden>No findings match these filters.</p>
+          {{else}}<p class="empty">{{if eq .Verdict "INCOMPLETE"}}Review the scan error before drawing a conclusion.{{else}}No findings within the inspected scope.{{end}}</p>{{end}}
+        </section>
+        <section class="section timeline" id="timeline-{{.Index}}" aria-label="Activity">
+          {{if .Connections}}<h3>Network</h3>
+          {{range .Connections}}<div class="network"><small>{{if .Blocked}}Blocked{{else}}Allowed{{end}}</small><div>{{.Method}} · {{.Host}} · {{.Canaries}} canary matches</div></div>{{end}}{{end}}
+          {{if .Files}}<h3>Filesystem</h3>
+          {{range .Files}}<div class="network"><small>{{.ChangeType}}</small><div>{{.Path}}{{if .IsCanary}} · Canary{{end}}{{if .IsPersistence}} · Persistence{{end}}</div></div>{{end}}{{end}}
+          <h3>Event timeline</h3>
+          {{if .Omitted}}<p class="caption">First 150 and last 100 events shown. {{.Omitted}} more events are available in JSON.</p>{{end}}
+          {{$omitted:=.Omitted}}<ol class="events">{{range $i,$event:=.Events}}
+            {{if and (eq $i 150) $omitted}}<li><span>…</span><span>{{$omitted}} events omitted</span></li>{{end}}
+            <li><span class="event-time">{{.Time}}</span><div class="event-description"><span class="source">{{.Source}}</span><strong>{{label .Action}}</strong>{{if .Detail}}<small>{{.Detail}}</small>{{end}}</div></li>
+          {{else}}<li>No events recorded.</li>{{end}}</ol>
+        </section>
+      </article>
+    {{end}}
+    </div>
+  </div>
+  <footer>Scores describe the inspected scope. A heuristic match requires human review. Reports may contain private names and paths.</footer>
+</main>
+<script nonce="{{.Nonce}}">
+(function(){
+  "use strict";
+  const all = (root, query) => Array.from(root.querySelectorAll(query));
+  const runs = all(document, ".run");
+  const targets = all(document, ".target");
+  const lookup = document.querySelector(".target-controls input");
+  const verdict = document.querySelector(".target-controls select");
+  const empty = document.querySelector(".target-empty");
+  const names = targets.map(link => link.querySelector("strong").textContent.toLowerCase());
+  function show(id){
+    const term = lookup ? lookup.value.trim().toLowerCase() : "";
+    let count = 0;
+    targets.forEach((link,i) => {
+      link.hidden = !names[i].includes(term) || (verdict !== null && verdict.value !== "" && !link.classList.contains(verdict.value.toUpperCase()));
+      if (!link.hidden) count++;
+    });
+    document.querySelector(".side-head .count").textContent = count === runs.length ? String(count) : count + "/" + runs.length;
+    empty.hidden = count !== 0;
+    let index = targets.findIndex(link => !link.hidden && link.hash === id);
+    if (index < 0) index = targets.findIndex(link => !link.hidden);
+    runs.forEach((run,i) => {
+      run.hidden = i !== index;
+      if (index === i) targets[i].setAttribute("aria-current","true");
+      else targets[i].removeAttribute("aria-current");
+    });
+  }
+  function reset(){
+    if (lookup) lookup.value = verdict.value = "";
+    show(location.hash);
+  }
+  if (lookup) {
+    lookup.addEventListener("input", () => show(location.hash));
+    verdict.addEventListener("change", () => show(location.hash));
+    empty.querySelector("button").addEventListener("click", () => {
+      reset();
+      lookup.focus();
+    });
+  }
+  targets.forEach(link => link.addEventListener("click",event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    show(link.hash);
+    history.replaceState(null, "", link.hash);
+    if (link.closest(".sidebar").getBoundingClientRect().top < 0) link.scrollIntoView({block:"nearest",inline:"nearest"});
+  }));
+  window.addEventListener("hashchange",reset);
+  runs.forEach(run => {
+    const buttons = all(run,".tabs button");
+    buttons.forEach(button => button.addEventListener("click",() => {
+      buttons.forEach(item => {
+        item.setAttribute("aria-pressed",String(item === button));
+        document.getElementById(item.getAttribute("aria-controls")).hidden = item !== button;
+      });
+    }));
+    run.querySelector(".timeline").hidden = true;
+    const search = run.querySelector("input");
+    if(!search) return;
+    const severity = run.querySelector("select");
+    const baseline = run.querySelector(".baseline");
+    const items = all(run,".finding");
+    const text = items.map(item => item.textContent.toLowerCase());
+    function filter(){
+      const term = search.value.trim().toLowerCase();
+      let count=0;
+      items.forEach((item,i) => {
+        item.hidden = (severity.value !== "" && item.dataset.severity !== severity.value.toUpperCase()) ||
+          (baseline !== null && baseline.value !== "" && baseline.value !== item.dataset.state) || !text[i].includes(term);
+        if (!item.hidden) count++;
+      });
+      run.querySelector(".no-results").hidden = count !== 0;
+      run.querySelector(".tabs .count").textContent = count === items.length ? String(count) : count + "/" + items.length;
+    }
+    search.addEventListener("input",filter);
+    severity.addEventListener("change",filter);
+    if (baseline) baseline.addEventListener("change",filter);
+  });
+  reset();
+  document.documentElement.classList.add("interactive");
+  document.querySelector(".print").addEventListener("click", () => window.print());
+  let closed = [];
+  window.addEventListener("beforeprint",() => {
+    closed = all(document,"details:not([open])");
+    closed.forEach(d => d.open = true);
+  });
+  window.addEventListener("afterprint",() => closed.forEach(d => d.open = false));
+})();
+</script>
+</body>
+</html>

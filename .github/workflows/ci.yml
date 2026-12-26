@@ -1,10 +1,21 @@
 name: CI
 
 on:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: macOS runner for a manual CI run
+        type: choice
+        options: [macos-15-intel, macos-latest]
+        default: macos-15-intel
   push:
     branches: [main]
   pull_request:
     branches: [main]
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -12,26 +23,49 @@ permissions:
 jobs:
   build-and-test:
     name: Build and test (${{ matrix.os }})
+    timeout-minutes: 15
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            go: '1.24'
+          - os: ${{ inputs.macos || 'macos-15-intel' }}
+            go: stable
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.24'
-          cache: true
+          go-version: ${{ matrix.go }}
+          cache: false
+
+      - name: Verify formatting and module boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l .)"
+          test "$(go list -m all)" = github.com/kvx07/baitbox
 
       - name: Vet
         run: go vet ./...
 
       - name: Test
-        run: go test -race ./...
+        run: go test -race -count=1 ./...
+
+      - name: Check static scanner invariants
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -run '^$' -fuzz '^FuzzStaticOffsets$' -fuzztime=5s -fuzzminimizetime=500ms -parallel=2 ./internal/scanner
+          go test -run '^$' -fuzz '^FuzzStaticSourceLines$' -fuzztime=5s -fuzzminimizetime=500ms -parallel=2 ./internal/skill
+          go test -run '^$' -bench '^BenchmarkStaticSkill$' -benchtime=200ms -benchmem ./internal/skill
 
       - name: Build
         run: go build -o baitbox ./cmd/baitbox

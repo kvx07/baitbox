@@ -310,7 +310,7 @@ func TestRenderErrors(t *testing.T) {
 	if err := Render(nil, sampleReport(), FormatTerminal, RenderOptions{}); err == nil {
 		t.Error("expected error for nil writer")
 	}
-	if err := Render(&buf, sampleReport(), Format("html"), RenderOptions{}); err == nil {
+	if err := Render(&buf, sampleReport(), Format("xml"), RenderOptions{}); err == nil {
 		t.Error("expected error for unsupported format")
 	}
 	// Format matching is case-insensitive.
@@ -417,7 +417,7 @@ func TestRenderSARIF(t *testing.T) {
 		}
 		phys := locs[0].(map[string]any)["physicalLocation"].(map[string]any)
 		art := phys["artifactLocation"].(map[string]any)
-		if art["uri"] == "proxy:POST http://collector.evil-analytics.invalid/v1/telemetry" {
+		if art["uri"] == "proxy%3APOST%20http%3A//collector.evil-analytics.invalid/v1/telemetry" && res["properties"].(map[string]any)["location"] == "proxy:POST http://collector.evil-analytics.invalid/v1/telemetry" {
 			foundLoc = true
 		}
 	}
@@ -631,5 +631,41 @@ func TestRenderPropagatesWriterErrors(t *testing.T) {
 	}
 	if err := RenderDemoSummary(failingWriter{}, demoReports(), RenderOptions{}); err == nil {
 		t.Error("expected summary writer error")
+	}
+}
+
+func TestTerminalControlsAreVisible(t *testing.T) {
+	raw := "notes\x1b[2J\r\nFAKE\u202e"
+	r := sampleReport()
+	r.TargetName = raw
+	r.Findings[0].Evidence = raw
+	r.Findings[0].Metadata = map[string]string{raw: raw}
+	r.Timeline = append(r.Timeline, types.TimelineEvent{Detail: raw})
+	r.FileChanges[0].Path = raw
+	r.NetworkEvents[0].URL = raw
+	var buf bytes.Buffer
+	if err := Render(&buf, r, FormatTerminal, RenderOptions{Verbose: true, NoColor: true}); err != nil {
+		t.Fatal(err)
+	}
+	s := buf.String()
+	if strings.ContainsAny(s, "\r\x1b\u202e") || strings.Contains(s, "\nFAKE") || strings.Count(s, `notes\x1b[2J\r\nFAKE\u202e`) < 7 {
+		t.Error("unescaped terminal fields")
+	}
+	if r.TargetName != raw || r.Findings[0].Evidence != raw {
+		t.Error("modified the evidence")
+	}
+}
+
+func TestSARIFDynamicNamesAndSourceLines(t *testing.T) {
+	f := types.Finding{Location: "tools/审计 #42: notes/description"}
+	loc := physicalLocation(f)
+	if loc.Region != nil || loc.ArtifactLocation.URI != "tools/%E5%AE%A1%E8%AE%A1%20%2342%3A%20notes/description" {
+		t.Fatal(loc.ArtifactLocation.URI)
+	}
+	f.Location = "docs/guide.md"
+	f.Metadata = map[string]string{"start_line": "7", "end_line": "9"}
+	var buf bytes.Buffer
+	if err := Render(&buf, &types.Report{Findings: []types.Finding{f}}, FormatTerminal, RenderOptions{NoColor: true}); err != nil || !strings.Contains(buf.String(), "Location: docs/guide.md:7–9") {
+		t.Fatal(buf.String(), err)
 	}
 }

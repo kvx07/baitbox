@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/kvx07/baitbox/internal/fsmon"
+	"github.com/kvx07/baitbox/internal/isolation"
 	"github.com/kvx07/baitbox/internal/mcp"
 	"github.com/kvx07/baitbox/internal/proxy"
+	"github.com/kvx07/baitbox/internal/redact"
 	"github.com/kvx07/baitbox/internal/remote"
 	"github.com/kvx07/baitbox/internal/skill"
 	"github.com/kvx07/baitbox/internal/vault"
@@ -22,16 +24,20 @@ import (
 )
 
 // Version may be overridden at build time with -ldflags -X.
-var Version = "0.2.1"
+var Version = "0.5.0"
 
 // Options configures an MCP command and its proxy allowlist, or a skill
 // scan and its optional simulated agent. Zero Timeout uses the MCP default
 // for detonation and the caller's deadline for scans.
 type Options struct {
-	Command    []string
-	Timeout    time.Duration
-	AllowHosts []string
-	LLM        *skill.LLMConfig
+	Isolation   string
+	Image       string
+	WatchReads  bool
+	Command     []string
+	Timeout     time.Duration
+	AllowHosts  []string
+	LLM         *skill.LLMConfig
+	ReportPaths []string
 }
 
 func count(n int, noun string) string {
@@ -58,6 +64,7 @@ func finish(r *types.Report, err error) {
 	})
 	r.RiskScore, r.Verdict = types.ComputeVerdict(r.Findings)
 	if err != nil {
+		r.Incomplete = true
 		r.Summary = "Incomplete. " + r.Summary
 		// A failed probe cannot establish that a target is safe.
 		if r.Verdict == types.VerdictSafe {
@@ -83,11 +90,30 @@ func DetonateMCP(ctx context.Context, opts Options) (r *types.Report, err error)
 	if len(opts.Command) == 0 || strings.TrimSpace(opts.Command[0]) == "" {
 		return nil, errors.New("missing MCP command")
 	}
+	switch opts.Isolation {
+	case "", "host":
+		opts.Isolation = "host"
+		if opts.Image != "" {
+			return nil, errors.New("--image requires --isolate docker")
+		}
+	case "docker":
+		if len(opts.AllowHosts) > 0 {
+			return nil, errors.New("Docker isolation disables networking and cannot use --allow-host")
+		}
+	default:
+		return nil, errors.New("--isolate must be host or docker")
+	}
 	start := time.Now()
+	// Include cleanup errors in the final status as well as probe errors.
+	defer func() {
+		if r != nil {
+			finish(r, err)
+		}
+	}()
 	// Resolve explicit relative executables before switching to the vault.
 	// Leave bare commands to exec.LookPath and never interpret arguments.
 	command := slices.Clone(opts.Command)
-	if filepath.Base(command[0]) != command[0] && !filepath.IsAbs(command[0]) {
+	if opts.Isolation == "host" && filepath.Base(command[0]) != command[0] && !filepath.IsAbs(command[0]) {
 		command[0], err = filepath.Abs(command[0])
 		if err != nil {
 			return nil, fmt.Errorf("resolve MCP executable: %w", err)
@@ -99,42 +125,45 @@ func DetonateMCP(ctx context.Context, opts Options) (r *types.Report, err error)
 	}
 	defer cleanup(&err, "MCP vault", v.Cleanup)
 	r = newReport(start, types.TargetKindMCP, filepath.Base(command[0]), v)
-	r.TargetCommand = strings.Join(opts.Command, " ")
+	r.TargetCommand = redact.Command(opts.Command)
+	r.Isolation = opts.Isolation
+	if opts.WatchReads {
+		r.ReadMonitor = "canary_atime"
+	}
 
-	p, err := proxy.New(v, opts.AllowHosts)
-	if err != nil {
-		return nil, fmt.Errorf("create proxy: %w", err)
-	}
-	probe := mcp.DefaultDetonateOptions()
-	probe.Command, probe.WorkDir, probe.Env = command, v.WorkDir, v.Env(p.Addr())
-	probe.Canaries = v.Canaries
-	if opts.Timeout > 0 {
-		probe.Timeout = opts.Timeout
-	}
-	before, result, err := runProbe(ctx, v, p, probe)
+	before, result, err := runProbe(ctx, v, r, opts, command)
 	if result == nil {
 		return nil, err
 	}
 	r.Findings = append(r.Findings, result.Findings...)
 	r.Timeline = append(r.Timeline, result.Timeline...)
-	r.NetworkEvents = p.Events()
-	r.Findings = append(r.Findings, p.Findings()...)
-	r.Timeline = append(r.Timeline, p.Timeline()...)
 
 	// Collect evidence even when the server timed out or broke the protocol.
+	readHints := 0
 	after, snapshotErr := snapshotAfterProbe(v)
 	if snapshotErr != nil {
 		err = errors.Join(err, fmt.Errorf("snapshot after MCP: %w", snapshotErr))
 	} else {
 		changes, findings, events := fsmon.Diff(v, before, after)
+		if opts.WatchReads {
+			hints, accesses := fsmon.AccessHints(v, before, after)
+			readHints = len(hints)
+			changes = append(changes, hints...)
+			events = append(events, accesses...)
+		}
 		r.FileChanges = changes
 		r.Findings = append(r.Findings, findings...)
 		r.Timeline = append(r.Timeline, events...)
 	}
 	r.Summary = fmt.Sprintf("Discovered %s and made %s. Recorded %s and %s.",
 		count(len(result.ToolsDiscovered), "tool"), count(result.ToolsInvoked, "tool call"),
-		count(len(r.NetworkEvents), "network request"), count(len(r.FileChanges), "file change"))
-	finish(r, err)
+		count(len(r.NetworkEvents), "network request"), count(len(r.FileChanges)-readHints, "file change"))
+	if opts.Isolation == "docker" {
+		r.Summary += " Docker networking was disabled. Proxy activity is unavailable."
+	}
+	if opts.WatchReads {
+		r.Summary += " " + count(readHints, "possible canary read") + " inferred from access times. These hints do not affect scoring."
+	}
 	return r, err
 }
 
@@ -151,28 +180,63 @@ func snapshotAfterProbe(v *vault.Vault) (*fsmon.Snapshot, error) {
 	return fsmon.TakeSnapshot(v)
 }
 
-func runProbe(ctx context.Context, v *vault.Vault, p *proxy.InterceptProxy, opts mcp.DetonateOptions) (
+func runProbe(ctx context.Context, v *vault.Vault, r *types.Report, opts Options, command []string) (
 	before *fsmon.Snapshot, result *mcp.DetonateResult, err error,
 ) {
-	// New already holds a listener. Always stop it, even on setup failure.
-	// Give shutdown its own deadline since the caller may have canceled.
-	defer func() {
-		shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if e := p.Stop(shutdown); e != nil {
-			err = errors.Join(err, fmt.Errorf("stop proxy: %w", e))
+	probe := mcp.DefaultDetonateOptions()
+	probe.Canaries = v.Canaries
+	if opts.Timeout > 0 {
+		probe.Timeout = opts.Timeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, probe.Timeout)
+	defer cancel()
+	if opts.Isolation == "docker" {
+		container, e := isolation.Prepare(ctx, v, opts.Image, command)
+		if e != nil {
+			return nil, nil, e
 		}
-	}()
-	if err := p.Start(); err != nil {
-		return nil, nil, fmt.Errorf("start proxy: %w", err)
+		// Remove the container before the final snapshot, including after
+		// a deadline killed the local docker start client.
+		defer cleanup(&err, "Docker container", container.Close)
+		probe.Command, probe.WorkDir, probe.Env = container.Command(), container.WorkDir(), container.Env()
+		r.Timeline = append(r.Timeline, types.TimelineEvent{Timestamp: time.Now(), Source: "engine", Action: "ISOLATION",
+			Detail: "Docker with networking disabled. Image " + container.ImageID})
+	} else {
+		p, e := proxy.New(v, opts.AllowHosts)
+		if e != nil {
+			return nil, nil, fmt.Errorf("create proxy: %w", e)
+		}
+		// New already holds a listener. Stop it on every return and give
+		// shutdown a fresh deadline if the caller was canceled.
+		defer func() {
+			shutdown, stop := context.WithTimeout(context.Background(), 2*time.Second)
+			defer stop()
+			if e := p.Stop(shutdown); e != nil {
+				err = errors.Join(err, fmt.Errorf("stop proxy: %w", e))
+			}
+			r.NetworkEvents = p.Events()
+			if result != nil {
+				result.Findings = append(result.Findings, p.Findings()...)
+				result.Timeline = append(result.Timeline, p.Timeline()...)
+			}
+		}()
+		if e := p.Start(); e != nil {
+			return nil, nil, fmt.Errorf("start proxy: %w", e)
+		}
+		probe.Command, probe.WorkDir, probe.Env = command, v.WorkDir, v.Env(p.Addr())
 	}
 	before, err = fsmon.TakeSnapshot(v)
 	if err != nil {
 		return nil, nil, fmt.Errorf("snapshot before MCP: %w", err)
 	}
+	if opts.WatchReads {
+		if err := fsmon.ArmAccessHints(v, before); err != nil {
+			return nil, nil, fmt.Errorf("enable read hints: %w", err)
+		}
+	}
 	// Detonate owns process-group cancellation and reaps the child before
 	// returning, so no ordinary descendants race the post-probe snapshot.
-	result, err = mcp.Detonate(ctx, opts)
+	result, err = mcp.Detonate(ctx, probe)
 	if err != nil {
 		err = fmt.Errorf("detonate MCP: %w", err)
 	}
@@ -189,6 +253,12 @@ func ScanTarget(ctx context.Context, target string, opts Options) (r *types.Repo
 		return nil, errors.New("missing scan target")
 	}
 	start := time.Now()
+	// Include cleanup errors in the final status as well as probe errors.
+	defer func() {
+		if r != nil {
+			finish(r, err)
+		}
+	}()
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
@@ -217,8 +287,11 @@ func ScanTarget(ctx context.Context, target string, opts Options) (r *types.Repo
 		// random checkout directory in the report.
 		r.TargetName = strings.TrimSpace(target)
 		if u, e := url.Parse(r.TargetName); e == nil {
-			u.User, u.RawQuery, u.Fragment, u.ForceQuery = nil, "", "", false
+			u.User, u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = nil, "", "", "", false
 			r.TargetName = u.String()
+		} else if at := strings.IndexAny(r.TargetName, "?#"); at >= 0 {
+			// SCP-style Git remotes are not necessarily URLs.
+			r.TargetName = r.TargetName[:at]
 		}
 	}
 
@@ -229,7 +302,7 @@ func ScanTarget(ctx context.Context, target string, opts Options) (r *types.Repo
 		canaries[i].FilePath = filepath.Join(v.RootDir, c.FilePath)
 	}
 	result, err := skill.Scan(ctx, skill.ScanOptions{
-		Path: path, Canaries: canaries, VaultHomeDir: v.HomeDir,
+		Path: path, ReportPaths: opts.ReportPaths, Canaries: canaries, VaultHomeDir: v.HomeDir,
 		VaultWorkDir: v.WorkDir, LLM: opts.LLM,
 	})
 	if err != nil {
@@ -243,7 +316,10 @@ func ScanTarget(ctx context.Context, target string, opts Options) (r *types.Repo
 	}
 	r.Findings = append(r.Findings, result.Findings...)
 	r.Timeline = append(r.Timeline, result.Timeline...)
+	r.Coverage = &result.Coverage
 	r.Summary = fmt.Sprintf("Scanned %s and recorded %s.", count(result.FilesScanned, "file"), count(len(r.Findings), "finding"))
-	finish(r, err)
+	if errors.Is(err, skill.ErrNoScannableFiles) {
+		r.Summary += " No eligible text files."
+	}
 	return r, err
 }

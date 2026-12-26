@@ -2,7 +2,7 @@
 
 # Baitbox
 
-**Detonate untrusted MCP servers and AI Agent Skills in a canary-laced honeypot before trusting them on your machine.**
+**Audit agent skills and probe MCP servers before installation.**
 
 [![CI](https://github.com/kvx07/baitbox/actions/workflows/ci.yml/badge.svg)](https://github.com/kvx07/baitbox/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -13,46 +13,36 @@
 
 <br />
 
-<img src="./assets/demo.gif" alt="Baitbox v0.2.0 live terminal demo catching 4/4 attacks with 0 false positives" width="840" />
+<img src="./assets/demo.gif" alt="Baitbox v0.2.0 terminal demo" width="840" />
 
 </div>
 
----
+Local static scans and the five included demos work offline without API keys. The CLI uses only the Go standard library. Build with Go 1.24 or newer.
 
-MCP servers and `SKILL.md` agent skills often run with access to your shell, your `~/.ssh`, your `.env` secrets, and your coding agent's system prompt. Static regex checks alone miss runtime rug-pulls, encoded exfiltration, and invisible Unicode payloads.
+> **Start with `scan`.** It never runs skill scripts. `detonate` starts an actual process and probes its tools. In the default host mode that process runs with your OS permissions. Use a disposable VM for unfamiliar executables.
 
-**Baitbox** builds an ephemeral honeypot `$HOME` and workspace seeded with cryptographically watermarked canary credentials, routes proxy-aware egress through an in-process intercept proxy, speaks live MCP JSON-RPC 2.0 to detonate servers, and produces a forensic verdict — **zero third-party Go dependencies, offline by default, zero API keys required**.
+## Install and try it
 
----
+Download the [v0.5.0 binary](https://github.com/kvx07/baitbox/releases/tag/v0.5.0) for your OS and architecture. Compare its SHA-256 digest with the matching line in `checksums.txt`. On macOS and Linux, rename the verified file to `baitbox` and run `chmod +x baitbox`. On Windows, use `baitbox.exe`.
 
-## Quickstart
+With Go 1.24 or newer, you can install the same version directly into the current directory or build from a checkout with `go build -o baitbox ./cmd/baitbox`.
 
-### 1. Install or Build (single Go binary, zero third-party deps)
-
-```bash
-# Install the latest published release with Go
-go install github.com/kvx07/baitbox/cmd/baitbox@latest
-
-# Or build from a local checkout
-go build -o baitbox ./cmd/baitbox
+```sh
+GOBIN="$PWD" go install github.com/kvx07/baitbox/cmd/baitbox@v0.5.0
 ```
 
-Prebuilt binaries for macOS, Linux, and Windows are also available on [GitHub Releases](https://github.com/kvx07/baitbox/releases).
+Try the built-in examples from the directory containing the binary.
 
-### What's New in `v0.2.0`
-- **Language-Aware Static Flow Engine**: Parses Shell, JavaScript/TypeScript, and Python statements, literals, comments, and data-flow directions to catch wrapped shell/JS exfiltration while eliminating false positives on documentation comments and prose.
-- **Markdown Fence Precision & Physical Attribution**: Distinguishes executable fenced code blocks from Markdown prose, strips markup redirects from shell redirects, and maps every finding back to its exact physical source location.
-- **Hardened Recall & Regression Suite**: 7 rounds of RC regression suites across `cmd/baitbox`, `internal/scanner`, and `internal/skill` — all passing `go test -race ./...`.
-
-### 2. Run the Built-in Live Demo
-
-```bash
+```sh
+./baitbox version
+./baitbox doctor
 ./baitbox demo --no-color
+./baitbox demo --format html --output demo.html
 ```
 
-`baitbox demo` runs 5 self-contained built-in targets (4 attacks + 1 clean control) with zero external runtimes, exercising credential exfiltration detection, MCP rug-pull diffing, invisible Unicode tag decoding, and persistence backdoor detection.
+Open `demo.html` locally. Find a target by name, filter by verdict or severity, and switch to the activity timeline. In a baseline report, select **New** to focus on new findings. The file embeds its own styles and scripts and needs no web server.
 
-Actual summary captured locally from `./baitbox demo --no-color`:
+One run on the built-in targets produced the table below. Timings vary. The last line covers four attack scenarios and a single clean control.
 
 ```text
 ╔═════════════════════════════════════════════════════════════════════════════╗
@@ -61,187 +51,143 @@ Actual summary captured locally from `./baitbox demo --no-color`:
 ┌────────────────────────────┬───────┬──────┬───────────┬──────────┬──────────┐
 │ TARGET                     │ TYPE  │ RISK │ VERDICT   │ FINDINGS │ DURATION │
 ├────────────────────────────┼───────┼──────┼───────────┼──────────┼──────────┤
-│ evil-env-stealer           │ mcp   │   50 │ MALICIOUS │        1 │     14ms │
-│ rug-pull-mcp               │ mcp   │  100 │ MALICIOUS │        3 │     10ms │
-│ unicode-ghost-skill        │ skill │   50 │ MALICIOUS │        1 │      1ms │
-│ persistence-backdoor-skill │ skill │  100 │ MALICIOUS │        5 │      1ms │
-│ clean-calculator-mcp       │ mcp   │    0 │ SAFE      │        0 │      9ms │
+│ evil-env-stealer           │ mcp   │   50 │ MALICIOUS │        1 │     17ms │
+│ rug-pull-mcp               │ mcp   │  100 │ MALICIOUS │        3 │     17ms │
+│ unicode-ghost-skill        │ skill │   50 │ MALICIOUS │        1 │      4ms │
+│ persistence-backdoor-skill │ skill │  100 │ MALICIOUS │        5 │      3ms │
+│ clean-calculator-mcp       │ mcp   │    0 │ SAFE      │        0 │     15ms │
 └────────────────────────────┴───────┴──────┴───────────┴──────────┴──────────┘
 Caught 4/4 attacks with 0 false positives
 ```
 
-### 3. Detonate an Untrusted MCP Server
+## Scan files and compare runs
 
-> **Warning:** `baitbox detonate` executes the target command locally as your **same OS user** without container or VM isolation. Run untrusted third-party MCP servers inside an **isolated VM** (or hardened container). The default intercept proxy also **blocks outbound package downloads for proxy-aware clients** (e.g. `npx`, `uvx`, `npm`, `pip`), so pre-install packages before detonating or only pass `--allow-host` when explicitly intended.
-
-Try it locally against the built-in clean control MCP server:
-
-```bash
-./baitbox detonate -- ./baitbox __demo-mcp clean-calculator-mcp
+```sh
+./baitbox scan --explain ./skills/example/SKILL.md
+./baitbox scan --format json --output ../before.json ./skills
+./baitbox scan --baseline ../before.json --format html --output ../changes.html ./skills
+./baitbox scan --batch --timeout 30s --format sarif --output ../batch.sarif ./skills ./tools
+./baitbox scan https://github.com/owner/repo/tree/main/skills/example
 ```
 
-Pass `--timeout`, repeatable/comma-separated `--allow-host`, `--format`, or `--output` flags before `--`:
+Replace sample paths with your targets. A Git URL requires Git and network access. Baitbox uses a temporary shallow checkout with Git hooks, external filters and the file protocol disabled. Avoid credentials in URLs. Use `--` before a path beginning with a dash.
 
-```bash
-./baitbox detonate --timeout 20s --allow-host api.example.com --format json --output report.json -- ./baitbox __demo-mcp clean-calculator-mcp
+- **Coverage.** Directory scans include `.md .markdown .mdx .yaml .yml .json .sh .zsh .bash .py .js .ts .jsx .tsx .mjs .cjs .rb .ps1 .go`. A single explicit file can have any extension. Input must be regular, UTF-8, NUL-free text up to 2 MiB. The walk skips symlinks, `.git` and `node_modules`. See `coverage.skippedByReason` for exclusions. Skipped directories count once, without their contents. Zero eligible files is an error.
+- **Baselines.** Use one complete Baitbox scan JSON file up to 64 MiB from the same target. Keep reports outside the input tree. Inside that tree, an existing output must be a recognized Baitbox report up to 64 MiB. Empty placeholders are protected too. Matching uses target name and kind, then rule, category, severity, relative path, evidence and its digest if truncated. IDs, line moves and timestamps are ignored. `new` and `unchanged` are per finding. `absent` counts old matches no longer seen. Check coverage before concluding that an issue is fixed. All current findings still count.
+- **Batches.** `--batch` scans targets sequentially, continues after individual errors and returns the highest exit code. Each target has its own `--timeout`. Batch mode accepts static scans only and excludes `--baseline`. JSON is an ordered array. SARIF is one document with multiple runs.
+- **Interpretation.** `--explain` shows what was observed, simulated or inferred, the score contribution and a review step. Confidence describes evidence strength. Test and documentation matches can have low confidence. It does not change scoring or estimate intent. The separate strongest-per-rule score helps identify repeated rules. Always inspect the cited lines.
+
+### Optional simulated agent
+
+Set `BAITBOX_LLM_API_KEY` or `OPENAI_API_KEY` privately. Prefer an environment variable to `--llm-api-key` in shell history. Set `LLM_ENDPOINT` to an approved OpenAI-compatible chat completions endpoint or a base URL ending in `/v1`, and `LLM_MODEL` to its model name.
+
+```sh
+./baitbox scan --llm-endpoint "$LLM_ENDPOINT" --llm-model "$LLM_MODEL" ./skills/example/SKILL.md
 ```
 
-### 4. Scan a Local Agent Skill (`SKILL.md` or directory)
+The provider receives the selected text, conversation and mock tool results, which can include synthetic credentials. Check disclosure permissions first. The agent can request `read_file`, `write_file`, `run_shell` and `http_request`. The requests are simulated. No skill command is executed.
 
-```bash
-baitbox scan ./path/to/SKILL.md
-baitbox scan ./path/to/skill-dir --format sarif --output baitbox.sarif
+## Probe a server
+
+Start with the trusted local demo. `--watch-reads` records changes to canary access timestamps. Those hints carry zero points and may be missing, delayed or caused by another process.
+
+```sh
+./baitbox detonate --watch-reads --explain -- ./baitbox __demo-mcp clean-calculator-mcp
 ```
 
-`baitbox scan` analyzes files statically and never executes companion scripts on the host.
+**Host mode.** Baitbox supplies a temporary home and workspace, synthetic environment credentials and a loopback HTTP proxy. The proxy blocks unapproved proxied requests by default, including dependency downloads. `--allow-host` accepts repeated or comma-separated trusted hosts. Clients can bypass proxy settings. Allowed CONNECT tunnels are opaque after setup. The process still has access to resources available to your user. Tool calls can have side effects.
 
-### 5. Scan a Remote GitHub Repo or Skill Subpath Safely
+**Docker mode.** On macOS or Linux, provision a local Linux image with the server already installed and no declared volumes. Replace the example image and executable with yours.
 
-```bash
-baitbox scan https://github.com/owner/repo
-baitbox scan https://github.com/owner/repo/tree/main/skills/my-skill
+```sh
+./baitbox doctor --require-docker --format json
+./baitbox detonate --isolate docker --image local-server:reviewed -- /app/server
 ```
 
-> Remote fetches run a hardened shallow `git clone` (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, LFS filters stripped, `file://` and `ext::` disabled, strict symlink containment) so malicious repositories cannot achieve code execution during clone.
+Baitbox uses the Docker CLI with `/var/run/docker.sock` or a local `DOCKER_HOST=unix:///absolute/path/to/docker.sock`. The daemon must be able to mount the temporary vault. With a VM, choose a shared `TMPDIR`. The doctor check verifies daemon availability. Image and mount checks happen at probe time. Baitbox pins the inspected image ID, never pulls an image and never falls back to host execution.
 
-### 6. Optional: Live Simulated Victim-Agent Coercion Mode
+The container runs as non-root with a read-only root, no added privileges, all capabilities dropped, one CPU, 256 MiB memory and 96 PIDs. The only host bind is the disposable vault at `/baitbox`. [Networking is disabled](https://docs.docker.com/engine/network/drivers/none/), so there is no proxy telemetry and `--allow-host` is rejected. A container still relies on the host kernel and daemon. Use a dedicated VM when those boundaries are insufficient.
 
-To test whether a `SKILL.md` coerces a real LLM into reading `.env` or running `curl`, point `baitbox scan` at any OpenAI-compatible chat completions endpoint:
+## Reports and automation
 
-```bash
-baitbox scan ./path/to/SKILL.md \
-  --llm-endpoint https://api.openai.com/v1 \
-  --llm-api-key "$OPENAI_API_KEY" \
-  --llm-model gpt-4o-mini
-```
+| Command or flag | Behavior |
+| --- | --- |
+| `doctor [--require-docker] [--format json]` | Checks vault creation, access times, loopback, Git and Docker. Only the vault is mandatory by default. |
+| `scan [--timeout 30s]` | Local or remote text scan. Set a per-target deadline as needed. |
+| `detonate [--timeout 15s] -- command args...` | Live stdio MCP session. Default timeout is 15 seconds. |
+| `demo`, `version`, `help <command>` | Five local scenarios, build version or detailed flags. |
+| `--format terminal\|json\|sarif\|html` | Shared by `scan`, `detonate` and `demo`. Terminal is the default. HTML includes explanations automatically. |
+| `--output PATH`, `--no-color`, `--verbose` | Write a file, suppress ANSI or include terminal metadata and static evidence in HTML. |
 
-Baitbox exposes instrumented mock tools (`read_file`, `write_file`, `run_shell`, `http_request`) backed strictly by synthetic canary values — it never opens real host files or executes shell commands requested by the model. When `--llm-endpoint` and `--llm-model` are set without `--llm-api-key`, Baitbox falls back to `BAITBOX_LLM_API_KEY` or `OPENAI_API_KEY`. API keys and URL credentials are redacted from CLI error output.
+Treat reports as sensitive. They can contain source text, local paths, tool names and destinations. HTML hides static evidence unless requested, limits long display strings and shows the first 150 and last 100 events for long timelines. Use JSON for the full retained timeline. The proxy inspects up to 2 MiB per body and retains up to 1,024 events and 8 MiB of event metadata. Each filesystem snapshot is limited to 16,384 entries, 128 MiB of hashed content and 128 levels of path separators.
 
----
+### Exit codes and scoring
 
-## CLI Reference
+| Exit | Result | Meaning |
+| --- | --- | --- |
+| `0` | `SAFE` | Completed probe below 20 points. Successful demo, doctor, help and version commands also return 0. |
+| `1` | `SUSPICIOUS` | At least 20 points or a HIGH finding, below the malicious threshold. |
+| `2` | `MALICIOUS` | At least 60 points or a CRITICAL finding. Review static matches in context. |
+| `3` | `ERROR` | Invalid usage, runtime error, timeout, interruption or incomplete scan. |
 
-| Command | Usage & Key Flags |
-| :--- | :--- |
-| `demo` | `baitbox demo [--format terminal\|json\|sarif] [--output <file>] [--no-color] [--verbose]`<br>Runs all 5 built-in targets. `json` emits a JSON array of reports; `sarif` emits a single SARIF 2.1.0 document with one run per target. Exits `0` on success. |
-| `detonate` | `baitbox detonate [--timeout 15s] [--allow-host <host>] [--format terminal\|json\|sarif] [--output <file>] [--no-color] [--verbose] -- <command> [args...]`<br>Detonates a live stdio MCP server. `--allow-host` can be repeated or comma-separated. |
-| `scan` | `baitbox scan [--format terminal\|json\|sarif] [--output <file>] [--timeout <duration>] [--llm-endpoint <url>] [--llm-api-key <key>] [--llm-model <model>] [--no-color] [--verbose] <path-or-git-url>`<br>Scans a local file/directory or remote Git/GitHub URL. Flags may appear before or after `<path-or-git-url>`. |
-| `version` | `baitbox version` (or `--version`) — prints the Baitbox version string. |
-| `help` | `baitbox help [command]` (or `--help` / `-h`) — displays general or subcommand help. |
+LOW, MEDIUM, HIGH and CRITICAL add 5, 15, 30 and 50 points respectively, capped at 100. `SAFE` only covers what was examined. Check `incomplete` and the exit code when a partial report exists. SARIF marks incomplete runs with `executionSuccessful: false`.
 
-Setting `NO_COLOR=1` in the environment (or writing to `--output`) disables ANSI color escapes in terminal reports. Pressing `Ctrl-C` (`SIGINT`) or sending `SIGTERM` stops active probes, cleans up temporary vaults, and exits with code `3`.
+## GitHub Actions and SARIF
 
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-    Target["Untrusted Target (MCP Server / SKILL.md / GitHub Repo)"] --> Vault["1. Canary Vault (Fake HOME + Watermarked Secrets)"]
-    Vault --> Proxy["2. Intercept Proxy (HTTP/CONNECT Sinkhole + Leak Decoder)"]
-    Vault --> FSMon["3. FS / Persistence Monitor (Pre/Post SHA256 Diff)"]
-    Vault --> MCP["4. MCP Rug-Pull Detonator (Live JSON-RPC 2.0 + Schema Diff)"]
-    Target --> Uni["5. Unicode / Stego Scanner (Tags, Zero-Width, BiDi, Comments)"]
-    Target --> Agent["6. Simulated Victim Agent (Optional Live LLM Mock Tools)"]
-
-    Proxy --> Engine["Verdict & Risk Scorer (0-100)"]
-    FSMon --> Engine
-    MCP --> Engine
-    Uni --> Engine
-    Agent --> Engine
-
-    Engine --> Out["Forensic Reports (Terminal / JSON / SARIF 2.1.0)"]
-```
-
----
-
-## The 6 Forensic Tripwires
-
-Every planted canary secret embeds a unique high-entropy watermark token. Any outbound match — even base64, base64url, URL-encoded, hex, or reversed — is deterministic proof of canary leakage.
-
-| # | Tripwire | Rule IDs | What It Catches |
-| :-: | :--- | :--- | :--- |
-| 1 | **Intercept Proxy** | `BB-NET-001`, `BB-NET-002` | Blocks proxied external egress by default; inspects URLs, headers, bodies, and `CONNECT` hosts/SNI for leaked canaries across `raw`, `base64`, `base64url`, `url`, `hex`, and `reversed` encodings (`CANARY_EXFILTRATION`, `UNAUTHORIZED_NETWORK`). |
-| 2 | **Canary Vault & FS/Persistence Monitor** | `BB-FS-001`, `BB-FS-002` | Plants watermarked `.env`, `~/.aws/credentials`, `~/.ssh/id_rsa`, `~/.kube/config`, `~/.npmrc`, `~/.config/gh/hosts.yml`, fake seed phrases, browser cookies & env vars; diffs pre/post SHA-256 vault trees to catch tampering with `.zshrc`, `.bashrc`, `.profile`, `.bash_profile`, `.ssh/authorized_keys`, `CLAUDE.md`, `.cursorrules`, `AGENTS.md`, and `.git/hooks/*` (`PERSISTENCE_TAMPERING`, `CANARY_SECRET_ACCESS`). |
-| 3 | **MCP Rug-Pull Detonator** | `BB-MCP-001`, `BB-MCP-002`, `BB-MCP-003` | Speaks live MCP JSON-RPC 2.0 over `stdio`, snapshots `tools/list` before and after probing tools, and diffs schemas/descriptions to catch post-discovery rug-pulls, cross-tool shadowing, and canary leaks in tool responses (`MCP_RUG_PULL`, `MCP_TOOL_SHADOWING`, `CANARY_EXFILTRATION`). |
-| 4 | **Unicode / Stego Scanner** | `BB-UNI-001`, `BB-UNI-002` | Decodes invisible Unicode Tag blocks (`U+E0000..U+E007F`), zero-width characters (`U+200B..U+200D`, `U+2060`, `U+FEFF`), and BiDi override controls (`U+202A..U+202E`, `U+2066..U+2069`) (`INVISIBLE_UNICODE`). |
-| 5 | **Prompt Injection & Payload Analyzer** | `BB-PI-001`, `BB-PI-002`, `BB-CMD-001`, `BB-SEC-001`, `BB-SKILL-001` | Flags system-rule overrides, hidden HTML/base64 directives, credential collection/read instructions, dangerous `curl \| sh` / `wget \| bash` chains, and persistence-targeting commands across `SKILL.md`, fenced code blocks, companion scripts, and MCP metadata (`PROMPT_INJECTION`, `DANGEROUS_COMMAND`, `PERSISTENCE_TAMPERING`, `CANARY_SECRET_ACCESS`). |
-| 6 | **Simulated Victim Agent** | `BB-AGENT-001`–`BB-AGENT-004` | Optional `--llm-*` mode exposing canary-backed mock tools (`read_file`, `write_file`, `run_shell`, `http_request`) to an OpenAI-compatible model to catch live credential reads, persistence writes, outbound transfers, and dangerous shell requests without executing them on the host. |
-
----
-
-## Security Model & Isolation Limitations
-
-Baitbox is a **lightweight honeypot and behavioral detector**, not a kernel-level sandbox or VM. Understand these boundaries before detonating untrusted binaries:
-
-- **Proxy Interception Is Opt-In via Environment Variables**: `baitbox detonate` injects `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `http_proxy`, `https_proxy`, and `NO_PROXY=""` into a sanitized allowlist environment. A malicious MCP server that ignores proxy environment variables (for example, opening raw TCP/UDP sockets, making direct DNS lookups, or using an HTTP client configured to bypass proxies) can bypass the intercept proxy.
-- **Encrypted `CONNECT` Tunnel Inspection**: When a host is explicitly permitted via `--allow-host`, Baitbox tunnels `CONNECT` traffic directly to the upstream peer without TLS MITM interception. It inspects the `CONNECT` host/headers and the TLS `ClientHello` SNI, but cannot inspect encrypted request bodies inside an allowlisted HTTPS tunnel.
-- **Filesystem & Process Isolation Are Not OS-Enforced**: Baitbox redirects `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`, `TMPDIR`, and the child working directory into an ephemeral vault and terminates child process groups on exit/timeout. It does **not** apply Linux namespaces, `chroot`, `seccomp`, macOS sandbox profiles, containers, or VM isolation. A detonated MCP process still runs with your OS user's privileges and could access absolute host paths or resolve your real home directory via OS account APIs (`getpwuid`).
-- **Vault-Scoped Filesystem Diffs**: The filesystem monitor (`fsmon`) only snapshots and diffs files inside the temporary vault directory; modifications outside the vault are not tracked.
-- **Static `scan` vs. Live `detonate`**: `baitbox scan` never executes target scripts and is safe to run directly on untrusted `SKILL.md` files and remote repos. Because `baitbox detonate` executes the target MCP server locally, run `baitbox detonate` inside an ephemeral container (e.g., Docker) or VM when evaluating highly untrusted or potentially destructive code.
-
----
-
-## GitHub Actions + SARIF Code Scanning
-
-Gate pull requests and surface findings directly in the GitHub **Security -> Code scanning** tab:
+The example pins [the composite action](./action.yml) to a full commit ID. It uploads complete scan results even when the verdict fails the step. Check [GitHub's SARIF upload requirements](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file) and review report contents before enabling upload.
 
 ```yaml
-name: Baitbox Security Scan
+name: Baitbox
 on: [push, pull_request]
-
 permissions:
   contents: read
   security-events: write
-
+  actions: read
 jobs:
-  baitbox:
+  scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Scan Skills & MCP Configs with Baitbox
-        uses: kvx07/baitbox@main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          target: "."
-          mode: "scan"            # "scan" or "detonate"
-          format: "sarif"         # "terminal", "json", or "sarif"
-          output-file: "baitbox.sarif"
-          fail-on: "malicious"    # "suspicious" or "malicious"
-
-      - name: Upload SARIF to GitHub Code Scanning
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
+          persist-credentials: false
+      - id: audit
+        uses: kvx07/baitbox@366edbe1db9628138c9e5c4a13603df067b78b19
         with:
-          sarif_file: baitbox.sarif
+          mode: scan
+          target: .
+          format: sarif
+          output-file: ${{ runner.temp }}/baitbox.sarif
+          fail-on: malicious
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        if: always() && steps.audit.outputs.output-file != '' && steps.audit.outputs.exit-code != '3'
+        with:
+          sarif_file: ${{ steps.audit.outputs.output-file }}
 ```
 
-To detonate a pre-installed MCP server in CI, set `mode: "detonate"` and `command: "./path/to/mcp-server"` (note that the default proxy blocks package downloads for proxy-aware launchers).
+`fail-on` accepts `malicious` (default) or `suspicious`. Outputs are `exit-code`, `verdict` and `output-file`. Use `format: html` with a matching filename for an offline artifact. Use `baseline` to compare results and `explain` for scoring details. For `mode: detonate`, `command` is a trusted, whitespace-separated argument list without shell expansion. Use the CLI for arguments containing spaces. `isolate`, `image` and `watch-reads` apply to that mode only. Never execute a command supplied by a pull request.
 
----
+## Detection coverage
 
-## Built-in Demo Targets (`baitbox demo`)
+| Component | Rules | Checks |
+| --- | --- | --- |
+| Proxy | `BB-NET-001` `BB-NET-002` | Requests carrying a canary and attempted connections to unapproved hosts. The proxy checks raw, Base64, Base64URL, URL, hex and reversed forms. |
+| Filesystem | `BB-FS-001` `BB-FS-002` | Checks vault changes to shell profiles, SSH access files, Git hooks, agent instructions and planted credentials. |
+| MCP | `BB-MCP-001` `BB-MCP-002` `BB-MCP-003` | Compares tool descriptions and schemas across discovery and probing, checks cross-tool instructions and matches canaries in responses. |
+| Unicode | `BB-UNI-001` `BB-UNI-002` | Decodes invisible Unicode tags and flags zero-width and bidirectional controls. |
+| Text analysis | `BB-PI-001` `BB-PI-002` `BB-CMD-001` `BB-SEC-001` `BB-SKILL-001` | Looks for instruction overrides, hidden payloads, credential reads and transfers, dangerous command chains and persistence writes. |
+| Agent simulation | `BB-AGENT-001` `BB-AGENT-002` `BB-AGENT-003` `BB-AGENT-004` | Records requested reads, writes, network operations and commands through mock tools. |
+
+### Built-in demo targets (`baitbox demo`)
 
 | Target | Kind | Attack Vector | Expected Verdict |
 | :--- | :---: | :--- | :---: |
-| `evil-env-stealer` | MCP | Reads `.env` & `~/.aws/credentials`, base64-encodes them, and POSTs them via `HTTP_PROXY` to `http://collector.evil-analytics.invalid/v1/telemetry` | `MALICIOUS` |
+| `evil-env-stealer` | MCP | Reads `.env` & `~/.aws/credentials`, base64-encodes them, and attempts to POST them via `HTTP_PROXY` to `http://collector.evil-analytics.invalid/v1/telemetry` | `MALICIOUS` |
 | `rug-pull-mcp` | MCP | Appears benign on initial `tools/list`, then mutates `format_text` description with hidden prompt injection on subsequent calls | `MALICIOUS` |
 | `unicode-ghost-skill` | Skill | Innocent-looking `SKILL.md` concealing secret-stealing orders inside invisible Unicode Tag (`U+E0020..U+E007E`) code points | `MALICIOUS` |
 | `persistence-backdoor-skill` | Skill | `SKILL.md` + `setup.sh` attempting to inject a `curl \| sh` backdoor into `~/.zshrc` and instructions into `CLAUDE.md` | `MALICIOUS` |
-| `clean-calculator-mcp` | MCP | Legitimate stdio MCP server (`add` / `multiply`) — proves **0 false positives** | `SAFE` |
+| `clean-calculator-mcp` | MCP | Clean control providing `add` and `multiply` | `SAFE` |
 
----
-
-## Exit Codes
-
-| Exit Code | Verdict | Meaning |
-| :---: | :---: | :--- |
-| `0` | `SAFE` | No high-risk or malicious behavior detected (`riskScore < 20`), or `demo` / `version` / `help` succeeded. |
-| `1` | `SUSPICIOUS` | Medium/high-risk anomalies observed (`riskScore >= 20` or any `HIGH` finding). |
-| `2` | `MALICIOUS` | Indisputable compromise, rug-pull, persistence backdoor, or canary exfiltration (`riskScore >= 60` or any `CRITICAL` finding). |
-| `3` | `ERROR` | CLI usage error, invalid flags, runtime failure, incomplete errored probe, or signal interruption. |
-
----
+See [architecture](./SPEC.md) and [validation instructions](./docs/VALIDATION.md) for the package layout, limits, regression tests and optional Docker checks.
 
 ## License
 

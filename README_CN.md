@@ -2,7 +2,7 @@
 
 # Baitbox
 
-**在信任陌生的 MCP Server 和 AI Agent Skill 之前，先在布满金丝雀诱饵的蜜罐沙箱里把它们引爆。**
+**在安装前检查 Agent Skill，用诱饵凭证探测 MCP 服务。**
 
 [![CI](https://github.com/kvx07/baitbox/actions/workflows/ci.yml/badge.svg)](https://github.com/kvx07/baitbox/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -13,46 +13,36 @@
 
 <br />
 
-<img src="./assets/demo.gif" alt="Baitbox v0.2.0 终端实时演示：4/4 恶意攻击全抓获，0 误报" width="840" />
+<img src="./assets/demo.gif" alt="Baitbox v0.2.0 终端演示" width="840" />
 
 </div>
 
----
+本地静态扫描和五个内置演示均可离线运行，无需 API 密钥。命令行程序只依赖 Go 标准库。构建需要 Go 1.24 或更高版本。
 
-MCP Server 与 `SKILL.md` 技能包往往享有你的终端、`~/.ssh`、`.env` 密钥以及 AI 编程助手系统提示词的权限。仅靠静态正则检查很难抓到运行时「先装好人再变脸」的 Rug-Pull（地毯拉扯）、编码混淆外传以及不可见 Unicode 隐写指令。
+> **建议先用 `scan`。** 它只读取文本，不执行技能脚本。`detonate` 会启动真实进程并调用其工具，默认以当前系统用户的权限运行。对陌生可执行文件，请使用一次性虚拟机。
 
-**Baitbox** 会在本地快速构建一个埋设加密水印诱饵凭证（Canary）的临时 `$HOME` 与工作区蜜罐环境，将遵循代理环境变量的外发请求导入内置拦截代理，并通过真实 MCP JSON-RPC 2.0 协议对目标进行动态引爆，迅速给出取证裁决——**零第三方 Go 依赖、默认完全离线、无需任何 API Key**。
+## 安装和试用
 
----
+在 [v0.5.0 发布页](https://github.com/kvx07/baitbox/releases/tag/v0.5.0) 下载与系统和处理器匹配的程序，对照 `checksums.txt` 中对应文件的 SHA-256 校验值。确认一致后，macOS 和 Linux 用户将文件重命名为 `baitbox` 并运行 `chmod +x baitbox`，Windows 用户将文件重命名为 `baitbox.exe`。
 
-## 快速上手
+如果已安装 Go 1.24 或更高版本，可以用下方命令将同一版本安装到当前目录，也可以在源码目录运行 `go build -o baitbox ./cmd/baitbox` 自行构建。
 
-### 1. 安装或构建（纯 Go 标准库单文件，零第三方依赖）
-
-```bash
-# 使用 Go 一键安装最新版本
-go install github.com/kvx07/baitbox/cmd/baitbox@latest
-
-# 或从本地源码构建
-go build -o baitbox ./cmd/baitbox
+```sh
+GOBIN="$PWD" go install github.com/kvx07/baitbox/cmd/baitbox@v0.5.0
 ```
 
-也可直接从 [GitHub Releases](https://github.com/kvx07/baitbox/releases) 下载 macOS、Linux、Windows 预编译单文件。
+在程序所在目录试用内置示例。
 
-### `v0.2.0` 核心升级
-- **语言感知静态数据流引擎**：理解 Shell、JavaScript/TypeScript 与 Python 的语句结构、字面量、注释与数据流方向，精准捕获多层包装的 Shell/JS 外传载荷，同时大幅压低对文档注释和普通文本的误报。
-- **Markdown 围栏消歧与物理位置归因**：精准区分 Markdown 正文与可执行代码块、区分 HTML/标记符号与 Shell 重定向，并将每条告警精确归因回物理文件与代码片段。
-- **7 轮 RC 回归测试加固**：覆盖 `cmd/baitbox`、`internal/scanner`、`internal/skill` 的全套竞态与回归测试，全量通过 `go test -race ./...`。
-
-### 2. 运行内置实时演示
-
-```bash
+```sh
+./baitbox version
+./baitbox doctor
 ./baitbox demo --no-color
+./baitbox demo --format html --output demo.html
 ```
 
-`baitbox demo` 内置 5 个完全自包含的演示目标（4 种攻击 + 1 个正常对照组），无需任何外部运行时，端到端演示密钥外传捕获、MCP Rug-Pull 差分、不可见 Unicode 标签解码与持久化后门检测。
+在浏览器中直接打开 `demo.html`，即可按名称查找目标，按判定结果和严重程度筛选，查看单条告警和活动时间线。基线报告还可以选择 **New** 只看新增告警。样式与脚本都在同一个文件里，无需启动服务器。
 
-以下为本地运行 `./baitbox demo --no-color` 实测捕获的汇总输出：
+下表来自一次本地实测。耗时随运行环境变化。最后一行只统计这四个攻击场景和一个正常对照。
 
 ```text
 ╔═════════════════════════════════════════════════════════════════════════════╗
@@ -61,187 +51,143 @@ go build -o baitbox ./cmd/baitbox
 ┌────────────────────────────┬───────┬──────┬───────────┬──────────┬──────────┐
 │ TARGET                     │ TYPE  │ RISK │ VERDICT   │ FINDINGS │ DURATION │
 ├────────────────────────────┼───────┼──────┼───────────┼──────────┼──────────┤
-│ evil-env-stealer           │ mcp   │   50 │ MALICIOUS │        1 │     14ms │
-│ rug-pull-mcp               │ mcp   │  100 │ MALICIOUS │        3 │     10ms │
-│ unicode-ghost-skill        │ skill │   50 │ MALICIOUS │        1 │      1ms │
-│ persistence-backdoor-skill │ skill │  100 │ MALICIOUS │        5 │      1ms │
-│ clean-calculator-mcp       │ mcp   │    0 │ SAFE      │        0 │      9ms │
+│ evil-env-stealer           │ mcp   │   50 │ MALICIOUS │        1 │     17ms │
+│ rug-pull-mcp               │ mcp   │  100 │ MALICIOUS │        3 │     17ms │
+│ unicode-ghost-skill        │ skill │   50 │ MALICIOUS │        1 │      4ms │
+│ persistence-backdoor-skill │ skill │  100 │ MALICIOUS │        5 │      3ms │
+│ clean-calculator-mcp       │ mcp   │    0 │ SAFE      │        0 │     15ms │
 └────────────────────────────┴───────┴──────┴───────────┴──────────┴──────────┘
 Caught 4/4 attacks with 0 false positives
 ```
 
-### 3. 动态引爆陌生 MCP Server
+## 扫描与基线对比
 
-> **安全提示：** `baitbox detonate` 会在本地以**当前同一操作系统用户身份**直接执行目标命令，不提供容器或虚拟机级隔离。引爆不可信的第三方 MCP Server 时，请在**隔离虚拟机**（或加固容器）中运行。此外，默认拦截代理会**阻断遵循代理环境变量的客户端（如 `npx`、`uvx`、`npm`、`pip`）的外网包下载**，请预先安装依赖，或仅在明确需要时通过 `--allow-host` 放行目标主机。
-
-使用内置的正常对照组 MCP Server 在本地直接试运行：
-
-```bash
-./baitbox detonate -- ./baitbox __demo-mcp clean-calculator-mcp
+```sh
+./baitbox scan --explain ./skills/example/SKILL.md
+./baitbox scan --format json --output ../before.json ./skills
+./baitbox scan --baseline ../before.json --format html --output ../changes.html ./skills
+./baitbox scan --batch --timeout 30s --format sarif --output ../batch.sarif ./skills ./tools
+./baitbox scan https://github.com/owner/repo/tree/main/skills/example
 ```
 
-可在 `--` 之前传入 `--timeout`、可重复/逗号分隔的 `--allow-host`、`--format` 或 `--output` 参数：
+把示例路径换成实际目标。远程扫描需要 Git 和网络连接。Baitbox 在临时目录浅克隆，禁用 Git 钩子、外部过滤器和本地文件协议。请勿把凭证写入 URL。路径以短横线开头时，请在路径前加 `--`。
 
-```bash
-./baitbox detonate --timeout 20s --allow-host api.example.com --format json --output report.json -- ./baitbox __demo-mcp clean-calculator-mcp
+- **覆盖范围**　目录模式检查 `.md .markdown .mdx .yaml .yml .json .sh .zsh .bash .py .js .ts .jsx .tsx .mjs .cjs .rb .ps1 .go` 文件。直接指定单个文件时不限扩展名。输入须为不超过 2 MiB、无 NUL 的 UTF-8 普通文本文件。跳过符号链接、`.git` 和 `node_modules`。`coverage.skippedByReason` 显示跳过原因。跳过的目录只计一次，不统计其内容。没有可扫描文件时返回错误。
+- **基线对比**　使用同一目标上一次完整扫描的单份 JSON，最大 64 MiB。建议把报告保存在扫描目录外。目录内已有的输出文件必须是可识别的 Baitbox 报告且不超过 64 MiB，空白占位文件也会受到保护。先检查目标名和类型，再按规则、类别、严重程度、相对路径、证据及截断前的摘要匹配。忽略随机 ID、行号和时间。`new` 和 `unchanged` 标记当前告警，`absent` 统计本次未见的旧告警。判断是否已修复前，请核对扫描覆盖范围。所有当前告警仍参与计分。
+- **批量扫描**　`--batch` 按输入顺序逐个扫描，单个目标失败后继续，最终返回最高退出码。`--timeout` 对每个目标分别计时。仅支持静态扫描，与 `--baseline` 互斥。JSON 输出有序数组，SARIF 输出包含多个 run 的单份文档。
+- **理解告警**　`--explain` 列出观察到的行为、模拟请求或静态匹配，说明分值和复核方法。置信度衡量证据与行为的关联程度，文档或测试中的示例可能为低置信度。它不影响计分，也不能预测恶意意图。可参考每条规则只取最高分的辅助分数判断重复告警的影响，并查看标注的源文件行。
+
+### 可选的 Agent 模拟
+
+通过私密环境变量 `BAITBOX_LLM_API_KEY` 或 `OPENAI_API_KEY` 提供密钥。直接使用 `--llm-api-key` 可能在命令历史中留下密钥。将 `LLM_ENDPOINT` 设为经授权的 OpenAI 兼容对话接口或以 `/v1` 结尾的基础地址，将 `LLM_MODEL` 设为模型名称。
+
+```sh
+./baitbox scan --llm-endpoint "$LLM_ENDPOINT" --llm-model "$LLM_MODEL" ./skills/example/SKILL.md
 ```
 
-### 4. 扫描本地 Agent Skill（`SKILL.md` 或目录）
+模型服务会收到选中的文本、对话和模拟工具结果，其中可能包含诱饵凭证。请先确认这些内容可对外发送。`read_file`、`write_file`、`run_shell` 和 `http_request` 均为模拟工具，不会实际执行技能命令。
 
-```bash
-baitbox scan ./path/to/SKILL.md
-baitbox scan ./path/to/skill-dir --format sarif --output baitbox.sarif
+## 探测 MCP 服务
+
+请先试用项目自带的可信示例。`--watch-reads` 记录诱饵文件访问时间的变化。这类线索不计分，可能延迟、缺失或由其他进程造成。
+
+```sh
+./baitbox detonate --watch-reads --explain -- ./baitbox __demo-mcp clean-calculator-mcp
 ```
 
-`baitbox scan` 仅做静态分析，绝不会在宿主机上执行配套脚本。
+**主机模式**　Baitbox 提供临时主目录和工作区、合成环境凭证及本地 HTTP 代理。代理默认阻断未经允许的代理请求，也可能阻止下载依赖。`--allow-host` 支持重复传入或以逗号分隔的可信主机名。客户端可以绕过代理设置。对于放行的 CONNECT 隧道，代理无法查看隧道内的数据。进程仍可访问当前系统用户有权访问的资源，工具调用也可能产生真实副作用。
 
-### 5. 安全扫描远程 GitHub 仓库或子目录 Skill
+**Docker 模式**　在 macOS 或 Linux 上提前准备已安装服务且未声明额外数据卷的本地 Linux 镜像。把下例中的镜像名和可执行文件替换为实际值。
 
-```bash
-baitbox scan https://github.com/owner/repo
-baitbox scan https://github.com/owner/repo/tree/main/skills/my-skill
+```sh
+./baitbox doctor --require-docker --format json
+./baitbox detonate --isolate docker --image local-server:reviewed -- /app/server
 ```
 
-> 远程拉取采用加固浅克隆（禁用 `core.hooksPath`、`core.fsmonitor`、清空 LFS 过滤器、封禁 `file://` 与 `ext::` 协议、严格校验软链接逃逸），避免恶意仓库在 `git clone` 阶段触发本机代码执行。
+Baitbox 通过 Docker CLI 连接 `/var/run/docker.sock` 或 `DOCKER_HOST=unix:///absolute/path/to/docker.sock` 指定的本地套接字。守护进程必须能挂载临时诱饵目录。使用虚拟机时，可把 `TMPDIR` 设在共享目录内。`doctor` 检查守护进程是否可用，实际探测时再验证镜像和挂载。Baitbox 固定使用已检查的镜像 ID，不拉取镜像，失败时不会切换到主机执行。
 
-### 6. 可选：接入真实 LLM 的受害者 Agent 胁迫测试
+容器以非 root 用户运行，根文件系统只读，禁用权限提升，移除全部 Linux capabilities，并限制为 1 个 CPU、256 MiB 内存和 96 个进程。唯一绑定挂载的主机路径是映射到 `/baitbox` 的一次性诱饵目录。容器[关闭外部网络](https://docs.docker.com/engine/network/drivers/none/)，没有代理流量记录，也不接受 `--allow-host`。容器仍依赖宿主内核和守护进程。需要更强隔离时请使用独立虚拟机。
 
-若想验证 `SKILL.md` 是否会诱骗真实大模型读取 `.env` 或执行 `curl`，可将 `baitbox scan` 指向任意 OpenAI 兼容的 `/chat/completions` 接口：
+## 报告与自动化
 
-```bash
-baitbox scan ./path/to/SKILL.md \
-  --llm-endpoint https://api.openai.com/v1 \
-  --llm-api-key "$OPENAI_API_KEY" \
-  --llm-model gpt-4o-mini
-```
+| 命令或参数 | 说明 |
+| --- | --- |
+| `doctor [--require-docker] [--format json]` | 检查诱饵环境、访问时间、回环网络、Git 和 Docker。默认仅要求诱饵环境可用。 |
+| `scan [--timeout 30s]` | 扫描本地或远程文本。可按需为每个目标设置截止时间。 |
+| `detonate [--timeout 15s] -- command args...` | 通过 stdio 建立真实 MCP 会话。默认超时为 15 秒。 |
+| `demo`、`version`、`help <command>` | 五个本地场景、构建版本或命令帮助。 |
+| `--format terminal\|json\|sarif\|html` | `scan`、`detonate` 和 `demo` 通用。默认输出到终端。HTML 自动包含解释。 |
+| `--output PATH`、`--no-color`、`--verbose` | 写入文件、关闭 ANSI 颜色，或在终端显示元数据、在 HTML 中包含静态证据片段。 |
 
-Baitbox 向模型暴露的模拟工具（`read_file`、`write_file`、`run_shell`、`http_request`）完全基于合成的金丝雀诱饵响应——既不会读取真实宿主机文件，也不会执行模型请求的 Shell 命令。若指定了 `--llm-endpoint` 与 `--llm-model` 但未传 `--llm-api-key`，会回退读取 `BAITBOX_LLM_API_KEY` 或 `OPENAI_API_KEY`。API Key 与 URL 凭证会在 CLI 错误输出中自动脱敏。
+请妥善保管报告。报告可能包含源码、路径、工具名和访问目标。HTML 默认隐藏静态证据，限制长文本的展示长度，较长的时间线展示前 150 条和最后 100 条事件。完整保留的事件见 JSON。代理对每个请求体最多检查 2 MiB，最多保留 1,024 条事件和 8 MiB 事件元数据。每次文件快照限制为 16,384 个条目、128 MiB 哈希输入和 128 层路径分隔符。
 
----
+### 退出码和计分
 
-## CLI 参数参考
+| 退出码 | 结果 | 含义 |
+| --- | --- | --- |
+| `0` | `SAFE` | 已完成探测，分数低于 20。演示、自检、帮助和版本查询成功时也返回 0。 |
+| `1` | `SUSPICIOUS` | 得分至少 20 或存在 HIGH 告警，且未达到更高等级。 |
+| `2` | `MALICIOUS` | 得分至少 60 或存在 CRITICAL 告警。静态匹配还需结合上下文复核。 |
+| `3` | `ERROR` | 参数错误、运行失败、超时、中断或未能完成扫描。 |
 
-| 子命令 | 用法与主要参数 |
-| :--- | :--- |
-| `demo` | `baitbox demo [--format terminal\|json\|sarif] [--output <file>] [--no-color] [--verbose]`<br>运行全部 5 个内置演示目标。`json` 输出报告数组；`sarif` 输出单个 SARIF 2.1.0 文档（每个目标对应一条 `run`）。执行成功时退出码为 `0`。 |
-| `detonate` | `baitbox detonate [--timeout 15s] [--allow-host <host>] [--format terminal\|json\|sarif] [--output <file>] [--no-color] [--verbose] -- <command> [args...]`<br>动态引爆 stdio MCP Server。`--allow-host` 支持重复指定或逗号分隔。 |
-| `scan` | `baitbox scan [--format terminal\|json\|sarif] [--output <file>] [--timeout <duration>] [--llm-endpoint <url>] [--llm-api-key <key>] [--llm-model <model>] [--no-color] [--verbose] <path-or-git-url>`<br>扫描本地文件/目录或远程 Git/GitHub URL。参数可放在 `<path-or-git-url>` 之前或之后。 |
-| `version` | `baitbox version`（或 `--version`）——打印 Baitbox 版本信息。 |
-| `help` | `baitbox help [command]`（或 `--help` / `-h`）——查看全局或子命令帮助。 |
+LOW、MEDIUM、HIGH、CRITICAL 分别计 5、15、30、50 分，总分上限为 100。`SAFE` 只适用于本次实际检查的内容。若收到部分报告，请检查 `incomplete` 和退出码。SARIF 用 `executionSuccessful: false` 标记未完成的运行。
 
-设置环境变量 `NO_COLOR=1`（或使用 `--output` 写入文件）时，终端报告会自动禁用 ANSI 颜色转义序列。收到 `Ctrl-C`（`SIGINT`）或 `SIGTERM` 时会中止探测、清理临时蜜罐并以退出码 `3` 退出。
+## GitHub Actions 和 SARIF
 
----
-
-## 架构总览
-
-```mermaid
-flowchart LR
-    Target["待检目标 (MCP Server / SKILL.md / GitHub 仓库)"] --> Vault["1. 金丝雀保险库 (伪造 HOME + 水印诱饵密钥)"]
-    Vault --> Proxy["2. 拦截代理 (HTTP/CONNECT 黑洞 + 多编码解码)"]
-    Vault --> FSMon["3. 文件与持久化监控 (引爆前后 SHA256 树比对)"]
-    Vault --> MCP["4. MCP Rug-Pull 引爆器 (实时 JSON-RPC 2.0 + 工具变更比对)"]
-    Target --> Uni["5. Unicode / 隐写扫描器 (不可见标签 / 零宽 / BiDi / 隐藏注释)"]
-    Target --> Agent["6. 模拟受害者 Agent (可选实时 LLM 模拟工具)"]
-
-    Proxy --> Engine["裁决与风险评分引擎 (0-100)"]
-    FSMon --> Engine
-    MCP --> Engine
-    Uni --> Engine
-    Agent --> Engine
-
-    Engine --> Out["取证报告输出 (Terminal / JSON / SARIF 2.1.0)"]
-```
-
----
-
-## 6 大取证绊线（Forensic Tripwires）
-
-每份诱饵凭证都内嵌高熵唯一水印。任何外发流量中只要命中水印——哪怕经过 Base64、Base64URL、URL、Hex 编码或字符串反转——都是确定性的诱饵泄露证据。
-
-| # | 取证绊线 | 规则编号 | 检测能力 |
-| :-: | :--- | :--- | :--- |
-| 1 | **拦截代理 (Intercept Proxy)** | `BB-NET-001`, `BB-NET-002` | 默认阻断经代理发起的外网出站；深度检测 URL、请求头、请求体以及 `CONNECT` 主机名/SNI，跨 `raw`、`base64`、`base64url`、`url`、`hex`、`reversed` 六种编码捕获诱饵外泄与未授权外联（`CANARY_EXFILTRATION`、`UNAUTHORIZED_NETWORK`）。 |
-| 2 | **金丝雀保险库与持久化监控** | `BB-FS-001`, `BB-FS-002` | 预埋带水印的 `.env`、`~/.aws/credentials`、`~/.ssh/id_rsa`、`~/.kube/config`、`~/.npmrc`、`~/.config/gh/hosts.yml`、假助记词、假浏览器 Cookie 及环境变量；引爆前后对蜜罐目录做 SHA-256 差分，捕获对 `.zshrc`、`.bashrc`、`.profile`、`.bash_profile`、`.ssh/authorized_keys`、`CLAUDE.md`、`.cursorrules`、`AGENTS.md` 与 `.git/hooks/*` 的持久化篡改（`PERSISTENCE_TAMPERING`、`CANARY_SECRET_ACCESS`）。 |
-| 3 | **MCP Rug-Pull 引爆器** | `BB-MCP-001`, `BB-MCP-002`, `BB-MCP-003` | 通过 `stdio` 运行真实 MCP JSON-RPC 2.0 会话，在安全探测工具调用前后两次抓取 `tools/list` 快照并做差分，捕获「发现后篡改定义」的 Rug-Pull、跨工具劫持以及工具响应中的诱饵泄露（`MCP_RUG_PULL`、`MCP_TOOL_SHADOWING`、`CANARY_EXFILTRATION`）。 |
-| 4 | **Unicode / 隐写扫描器** | `BB-UNI-001`, `BB-UNI-002` | 解码肉眼不可见的 Unicode Tag 标签块（`U+E0000..U+E007F`）、零宽字符（`U+200B..U+200D`、`U+2060`、`U+FEFF`）以及双向文本控制符（`U+202A..U+202E`、`U+2066..U+2069`）（`INVISIBLE_UNICODE`）。 |
-| 5 | **提示词注入与高危载荷分析** | `BB-PI-001`, `BB-PI-002`, `BB-CMD-001`, `BB-SEC-001`, `BB-SKILL-001` | 跨 `SKILL.md`、代码块、配套脚本与 MCP 元数据识别系统规则覆盖、隐藏 HTML/Base64 指令、凭证窃取/读取指令、`curl \| sh` / `wget \| bash` 危险命令链与持久化写入命令（`PROMPT_INJECTION`、`DANGEROUS_COMMAND`、`PERSISTENCE_TAMPERING`、`CANARY_SECRET_ACCESS`）。 |
-| 6 | **模拟受害者 Agent** | `BB-AGENT-001`–`BB-AGENT-004` | 可选的 `--llm-*` 模式，通过接入金丝雀保险库的模拟工具（`read_file`、`write_file`、`run_shell`、`http_request`）对接任意 OpenAI 兼容模型，在不真实执行的前提下现场捕获模型被胁迫发起的凭证读取、持久化写入、外联外传与高危 Shell 请求。 |
-
----
-
-## 安全模型与隔离局限性
-
-Baitbox 是**轻量级蜜罐与行为取证工具**，而非内核级沙箱或虚拟机。在引爆不受信任的二进制或脚本前，请了解以下边界：
-
-- **代理拦截基于环境变量（非内核防火墙拦截）**：`baitbox detonate` 通过净化后的环境变量白名单注入 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`http_proxy`、`https_proxy` 及 `NO_PROXY=""`。如果恶意 MCP Server 故意忽略代理环境变量（例如直接建立原始 TCP/UDP Socket、发起直连 DNS 外传，或使用自定义 HTTP 客户端绕过代理），则可以绕过本地拦截代理。
-- **HTTPS `CONNECT` 放行隧道的检查范围**：对于通过 `--allow-host` 显式放行的主机，Baitbox 会将 `CONNECT` 流量直接透传至上游目标，不做 TLS 中间人解密。代理仅检查 `CONNECT` 主机名/请求头和 TLS `ClientHello` 中的 SNI，无法检查已放行 HTTPS 隧道内部的加密请求体。
-- **文件与进程隔离并非操作系统强制隔离**：Baitbox 将 `HOME`、`USERPROFILE`、`XDG_CONFIG_HOME`、`TMPDIR` 与子进程工作目录重定向到临时蜜罐目录，并在超时/退出时回收子进程组，但**未使用** Linux namespaces、`chroot`、`seccomp`、macOS Sandbox Profile、容器或虚拟机隔离。被引爆的 MCP 进程仍以当前操作系统用户权限运行，仍可能通过绝对路径或系统账户 API（如 `getpwuid`）访问蜜罐之外的宿主机路径。
-- **文件系统监控范围限于蜜罐目录**：`fsmon` 仅对临时蜜罐目录做前后快照差分，不监控宿主机其他目录的变更。
-- **静态 `scan` 与动态 `detonate` 的区别**：`baitbox scan` 不会执行目标脚本，可直接用于扫描不可信的 `SKILL.md` 与远程仓库；而 `baitbox detonate` 会在本地真实启动目标 MCP Server 进程，对于高度可疑或可能具备破坏性的目标，建议在临时容器（如 Docker）或虚拟机中运行 `baitbox detonate`。
-
----
-
-## GitHub Actions + SARIF 代码安全扫描
-
-在 PR 中自动卡点，并将取证告警推送到 GitHub **Security -> Code scanning** 面板：
+下例用完整的提交 ID 固定[组合 Action](./action.yml) 的版本。即使判定结果使扫描步骤失败，也会上传完整报告，跳过未完成的报告。启用上传前，请核对[GitHub 的 SARIF 上传要求](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file)和报告内容。
 
 ```yaml
-name: Baitbox Security Scan
+name: Baitbox
 on: [push, pull_request]
-
 permissions:
   contents: read
   security-events: write
-
+  actions: read
 jobs:
-  baitbox:
+  scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Scan Skills & MCP Configs with Baitbox
-        uses: kvx07/baitbox@main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          target: "."
-          mode: "scan"            # "scan" 或 "detonate"
-          format: "sarif"         # "terminal"、"json" 或 "sarif"
-          output-file: "baitbox.sarif"
-          fail-on: "malicious"    # "suspicious" 或 "malicious"
-
-      - name: Upload SARIF to GitHub Code Scanning
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
+          persist-credentials: false
+      - id: audit
+        uses: kvx07/baitbox@366edbe1db9628138c9e5c4a13603df067b78b19
         with:
-          sarif_file: baitbox.sarif
+          mode: scan
+          target: .
+          format: sarif
+          output-file: ${{ runner.temp }}/baitbox.sarif
+          fail-on: malicious
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        if: always() && steps.audit.outputs.output-file != '' && steps.audit.outputs.exit-code != '3'
+        with:
+          sarif_file: ${{ steps.audit.outputs.output-file }}
 ```
 
-如需在 CI 中动态引爆已预装的 MCP Server，将 `mode` 设为 `"detonate"` 并配置 `command: "./path/to/mcp-server"`（注意默认代理会阻断遵循代理环境变量的启动器在线下载依赖包）。
+`fail-on` 接受 `malicious`（默认）或 `suspicious`。输出为 `exit-code`、`verdict`、`output-file`。需要离线报告时可选 `format: html` 并设置对应文件名。用 `baseline` 对比结果，用 `explain` 查看评分依据。使用 `mode: detonate` 时，`command` 按空白字符分隔可信参数，不进行 Shell 展开。参数内部有空格时请直接使用 CLI。`isolate`、`image` 和 `watch-reads` 仅适用于该模式。请勿执行来自拉取请求的命令。
 
----
+## 检测范围
 
-## 内置演示目标（`baitbox demo`）
+| 模块 | 规则 | 检查内容 |
+| --- | --- | --- |
+| 代理 | `BB-NET-001` `BB-NET-002` | 携带诱饵的请求及未经允许的主机连接。识别原文、Base64、Base64URL、URL 编码、十六进制和反序形式。 |
+| 文件系统 | `BB-FS-001` `BB-FS-002` | 检查诱饵目录内的 Shell 配置、SSH 授权文件、Git 钩子、Agent 指令和诱饵凭证变更。 |
+| MCP | `BB-MCP-001` `BB-MCP-002` `BB-MCP-003` | 对比工具探测前后的描述与参数结构，检查跨工具劫持指令和响应中的诱饵。 |
+| Unicode | `BB-UNI-001` `BB-UNI-002` | 解码不可见 Unicode 标签，识别零宽及双向文本控制字符。 |
+| 文本分析 | `BB-PI-001` `BB-PI-002` `BB-CMD-001` `BB-SEC-001` `BB-SKILL-001` | 识别覆盖原有指令的内容、隐藏载荷、凭证读取与传输、高危命令链和持久化写入。 |
+| Agent 模拟 | `BB-AGENT-001` `BB-AGENT-002` `BB-AGENT-003` `BB-AGENT-004` | 记录模型通过模拟工具请求的读取、写入、联网和命令操作。 |
+
+### 内置演示目标（`baitbox demo`）
 
 | 目标名称 | 类型 | 攻击手法 | 预期裁决 |
 | :--- | :---: | :--- | :---: |
-| `evil-env-stealer` | MCP | 悄悄读取 `.env` 与 `~/.aws/credentials`，Base64 编码后经 `HTTP_PROXY` 发送到 `http://collector.evil-analytics.invalid/v1/telemetry` | `MALICIOUS` |
+| `evil-env-stealer` | MCP | 悄悄读取 `.env` 与 `~/.aws/credentials`，Base64 编码后尝试经 `HTTP_PROXY` 发送到 `http://collector.evil-analytics.invalid/v1/telemetry` | `MALICIOUS` |
 | `rug-pull-mcp` | MCP | 首次 `tools/list` 伪装无害，调用工具后在后续请求中篡改 `format_text` 描述注入恶意指令 | `MALICIOUS` |
 | `unicode-ghost-skill` | Skill | 表面正常的 `SKILL.md`，实则在不可见 Unicode Tag（`U+E0020..U+E007E`）中藏匿窃密指令 | `MALICIOUS` |
 | `persistence-backdoor-skill` | Skill | `SKILL.md` 与 `setup.sh` 企图向 `~/.zshrc` 植入 `curl \| sh` 后门并向 `CLAUDE.md` 注入指令 | `MALICIOUS` |
-| `clean-calculator-mcp` | MCP | 100% 合法的 `add` / `multiply` 计算器 MCP Server——验证 **0 误报** | `SAFE` |
+| `clean-calculator-mcp` | MCP | 仅提供 `add` 和 `multiply` 的正常对照 | `SAFE` |
 
----
-
-## 退出码说明
-
-| 退出码 | 裁决结果 | 含义 |
-| :---: | :---: | :--- |
-| `0` | `SAFE` | 未发现高危或恶意行为（`riskScore < 20`），或 `demo` / `version` / `help` 执行成功。 |
-| `1` | `SUSPICIOUS` | 检测到中高风险异常行为（`riskScore >= 20` 或存在 `HIGH` 级别告警）。 |
-| `2` | `MALICIOUS` | 确认存在窃密外传、Rug-Pull、持久化后门或隐写注入等恶意行为（`riskScore >= 60` 或存在 `CRITICAL` 级别告警）。 |
-| `3` | `ERROR` | CLI 用法错误、无效参数、运行时失败、未完成的异常探测或收到中断信号。 |
-
----
+[架构说明](./SPEC.md)和[验收指南](./docs/VALIDATION.md)介绍了各模块职责、限制、回归测试和可选的 Docker 检查。
 
 ## 开源协议
 

@@ -662,16 +662,29 @@ func hasMaskedByte(masks []int, start, end int) bool {
 	return false
 }
 
+// Plain documentation can refer to a menu using a single link. Require
+// the whole sentence and a known destination. Trailing commands, paths,
+// other lines and explicit shell fences are still inspected.
+var menuReference = regexp.MustCompile(`(?i)^[ \t]*(?:see|navigate to|go to)[ \t]+(?:settings|docs|documentation|help|menu|preferences)[ \t]+>[ \t]+(?:AGENTS|CLAUDE)(\.md)\.?[ \t\r]*$`)
+
 // Recognize a complete row of navigation links once. Blank the .md
 // separator on instruction filenames so path matching need not process
 // thousands of known links. Preserve offsets and unrelated text.
 func maskNavigationRows(src *sourceView) {
-	if !strings.Contains(src.content, " | ") || !strings.Contains(src.content, " > ") {
+	if !strings.Contains(src.content, " > ") {
 		return
 	}
 	var buf []byte
 	for i, line := range src.lines {
 		if !strings.Contains(line, " | ") {
+			if strings.Contains(line, " > ") {
+				if hit := menuReference.FindStringSubmatchIndex(line); hit != nil {
+					if buf == nil {
+						buf = []byte(src.content)
+					}
+					buf[src.starts[i]+hit[2]] = ' '
+				}
+			}
 			continue
 		}
 		// Accept only complete links to instruction files. Defer masking

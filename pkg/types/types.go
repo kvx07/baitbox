@@ -1,6 +1,9 @@
 package types
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Severity represents the impact level of a detected security finding.
 type Severity string
@@ -58,16 +61,30 @@ type CanarySecret struct {
 
 // Finding represents a single forensic security detection.
 type Finding struct {
-	ID          string            `json:"id"`
-	RuleID      string            `json:"ruleId"`
-	Category    Category          `json:"category"`
-	Severity    Severity          `json:"severity"`
-	Title       string            `json:"title"`
-	Description string            `json:"description"`
-	Evidence    string            `json:"evidence"`
-	Location    string            `json:"location,omitempty"`
-	Timestamp   time.Time         `json:"timestamp"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	BaselineState string            `json:"baselineState,omitempty"`
+	Explanation   *Explanation      `json:"explanation,omitempty"`
+	ID            string            `json:"id"`
+	RuleID        string            `json:"ruleId"`
+	Category      Category          `json:"category"`
+	Severity      Severity          `json:"severity"`
+	Title         string            `json:"title"`
+	Description   string            `json:"description"`
+	Evidence      string            `json:"evidence"`
+	Location      string            `json:"location,omitempty"`
+	Timestamp     time.Time         `json:"timestamp"`
+	Metadata      map[string]string `json:"metadata,omitempty"`
+}
+
+// SourcePath omits the physical line suffix on a fenced source location.
+// Do not strip arbitrary colon-delimited text in MCP or proxy events.
+func (f Finding) SourcePath() string {
+	if path := f.Metadata["source_path"]; path != "" {
+		return path
+	}
+	if line := f.Metadata["start_line"]; line != "" {
+		return strings.TrimSuffix(f.Location, ":"+line)
+	}
+	return f.Location
 }
 
 // TimelineEvent represents a chronological event recorded during detonation.
@@ -103,8 +120,47 @@ type FileChange struct {
 	Detail        string    `json:"detail,omitempty"`
 }
 
+// Coverage counts entries encountered by the walk, not descendants of skipped directories.
+type Coverage struct {
+	FilesScanned       int            `json:"filesScanned"`
+	FilesSkipped       int            `json:"filesSkipped"`
+	DirectoriesSkipped int            `json:"directoriesSkipped"`
+	SkippedByReason    map[string]int `json:"skippedByReason,omitempty"`
+}
+
+// Explanation describes the provenance of evidence, not a statistical probability.
+type Explanation struct {
+	Confidence       string `json:"confidence"`
+	ConfidenceReason string `json:"confidenceReason"`
+	Basis            string `json:"basis"`
+	Points           int    `json:"points"`
+	Guidance         string `json:"guidance"`
+}
+
+// Assessment preserves the normal verdict while showing the influence of repeated rules.
+type Assessment struct {
+	Reason            string `json:"reason"`
+	DistinctRuleScore int    `json:"distinctRuleScore"`
+	Observed          int    `json:"observed"`
+	Simulated         int    `json:"simulated"`
+	Heuristic         int    `json:"heuristic"`
+}
+
+// Comparison counts matching occurrences; absence alone cannot establish remediation.
+type Comparison struct {
+	New       int `json:"new"`
+	Unchanged int `json:"unchanged"`
+	Absent    int `json:"absent"`
+}
+
 // Report is the complete forensic output of a baitbox detonation or scan.
 type Report struct {
+	Isolation     string          `json:"isolation,omitempty"`
+	ReadMonitor   string          `json:"readMonitor,omitempty"`
+	Assessment    *Assessment     `json:"assessment,omitempty"`
+	Comparison    *Comparison     `json:"comparison,omitempty"`
+	Incomplete    bool            `json:"incomplete,omitempty"`
+	Coverage      *Coverage       `json:"coverage,omitempty"`
 	TargetName    string          `json:"targetName"`
 	TargetKind    TargetKind      `json:"targetKind"`
 	TargetCommand string          `json:"targetCommand,omitempty"`

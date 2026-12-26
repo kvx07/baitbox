@@ -261,3 +261,41 @@ func TestAllowedCONNECTAndSNI(t *testing.T) {
 		t.Fatalf("tunnel findings: %+v", f)
 	}
 }
+
+func TestRedactAfterInspection(t *testing.T) {
+	var count atomic.Int32
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if r.Header.Get("X-Demo") != "private-header" || r.URL.Query().Get("secret") != "private-query" || string(body) != "private-body" {
+			t.Error("allowlisted request was changed")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer peer.Close()
+	p, client := startProxy(t, peer.Listener.Addr().String())
+	c := p.v.Canaries[0]
+	request(t, client, "POST", peer.URL+"/notes?secret=private-query", "private-body", http.Header{"X-Demo": {"private-header"}, "Authorization": {"Bearer " + c.Value}}, 204)
+	reports := fmt.Sprintf("%+v %+v %+v", p.Events(), p.Timeline(), p.Findings())
+	if count.Load() != 1 || strings.Contains(reports, "private-") || strings.Contains(reports, c.Value) || !strings.Contains(reports, "BB-NET-001") || !strings.Contains(reports, c.ID) {
+		t.Error("sensitive field exposed or detection lost")
+	}
+}
+
+func TestOverflowFailsClosed(t *testing.T) {
+	v, err := vault.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Cleanup()
+	p, err := New(v, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.retained = maxEventBytes
+	rec := httptest.NewRecorder()
+	p.handle(rec, httptest.NewRequest("GET", "http://test.invalid/", nil))
+	if err := p.Stop(t.Context()); err == nil || !strings.Contains(err.Error(), "events omitted") || rec.Code != http.StatusServiceUnavailable || len(p.Events()) != 0 {
+		t.Fatalf("missing overflow status: %v code=%d", err, rec.Code)
+	}
+}

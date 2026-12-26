@@ -168,7 +168,7 @@ func locationFilePath(location string) string {
 
 func commentStyleFor(filePath string) commentStyle {
 	switch strings.ToLower(filepath.Ext(filePath)) {
-	case ".go", ".js", ".mjs", ".cjs", ".ts":
+	case ".go", ".js", ".jsx", ".tsx", ".mjs", ".cjs", ".ts":
 		return commentCStyle
 	case ".py":
 		return commentPython
@@ -422,6 +422,8 @@ func isTestOrFixturePath(filePath string) bool {
 		strings.HasPrefix(base, "test_") ||
 		base == "conftest.py" ||
 		strings.HasSuffix(base, "_spec.rb") ||
+		strings.HasSuffix(base, ".test.jsx") || strings.HasSuffix(base, ".test.tsx") ||
+		strings.HasSuffix(base, ".spec.jsx") || strings.HasSuffix(base, ".spec.tsx") ||
 		strings.HasSuffix(base, ".test.js") ||
 		strings.HasSuffix(base, ".test.ts") ||
 		strings.HasSuffix(base, ".test.mjs") ||
@@ -455,7 +457,7 @@ func hasTestHarnessContext(content, ext string) bool {
 	switch ext {
 	case ".go":
 		return goTestHarness.MatchString(content)
-	case ".js", ".mjs", ".cjs", ".ts":
+	case ".js", ".jsx", ".tsx", ".mjs", ".cjs", ".ts":
 		return jsTestHarness.MatchString(content)
 	case ".py":
 		return pyTestHarness.MatchString(content)
