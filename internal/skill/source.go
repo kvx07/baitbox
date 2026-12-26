@@ -248,6 +248,9 @@ func (r *ScanResult) recordSource(src *sourceView, first, last int, f types.Find
 	if src.fenceLine > 0 {
 		f.Location = src.location + ":" + strconv.Itoa(start)
 	}
+	if strings.Contains(src.location, ":") {
+		metadata(&f)["source_path"] = src.location
+	}
 	metadata(&f)["start_line"] = strconv.Itoa(start)
 	f.Metadata["end_line"] = strconv.Itoa(end)
 	idx := r.recordFinding(f, key)

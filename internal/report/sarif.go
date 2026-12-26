@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kvx07/baitbox/pkg/types"
@@ -65,7 +68,13 @@ type sarifLocation struct {
 	PhysicalLocation *sarifPhysicalLocation `json:"physicalLocation,omitempty"`
 }
 
+type sarifRegion struct {
+	StartLine int `json:"startLine"`
+	EndLine   int `json:"endLine,omitempty"`
+}
+
 type sarifPhysicalLocation struct {
+	Region           *sarifRegion          `json:"region,omitempty"`
 	ArtifactLocation sarifArtifactLocation `json:"artifactLocation"`
 }
 
@@ -77,6 +86,25 @@ type sarifInvocation struct {
 	ExecutionSuccessful bool   `json:"executionSuccessful"`
 	StartTimeUTC        string `json:"startTimeUtc,omitempty"`
 	EndTimeUTC          string `json:"endTimeUtc,omitempty"`
+}
+
+// Keep logical locations such as proxy events intact. Static sources have
+// physical line metadata, including Markdown fences whose display location
+// includes a line suffix. Encode the path separately from the region.
+func physicalLocation(f types.Finding) *sarifPhysicalLocation {
+	loc := &sarifPhysicalLocation{ArtifactLocation: sarifArtifactLocation{URI: f.Location}}
+	start, err := strconv.Atoi(f.Metadata["start_line"])
+	if err != nil || start <= 0 {
+		return loc
+	}
+	end, err := strconv.Atoi(f.Metadata["end_line"])
+	if err != nil || end < start {
+		end = start
+	}
+	loc.Region = &sarifRegion{StartLine: start, EndLine: end}
+	u := url.URL{Path: f.SourcePath()}
+	loc.ArtifactLocation.URI = strings.ReplaceAll(u.EscapedPath(), ":", "%3A")
+	return loc
 }
 
 func sarifLevel(sev types.Severity) string {
@@ -184,9 +212,7 @@ func renderSARIF(w io.Writer, r *types.Report) error {
 		if f.Location != "" {
 			res.Properties["location"] = f.Location
 			res.Locations = []sarifLocation{{
-				PhysicalLocation: &sarifPhysicalLocation{
-					ArtifactLocation: sarifArtifactLocation{URI: f.Location},
-				},
+				PhysicalLocation: physicalLocation(f),
 			}}
 		}
 		if len(f.Metadata) > 0 {
@@ -202,7 +228,7 @@ func renderSARIF(w io.Writer, r *types.Report) error {
 		Rules:          rules,
 	}
 
-	invocation := sarifInvocation{ExecutionSuccessful: true}
+	invocation := sarifInvocation{ExecutionSuccessful: !r.Incomplete}
 	if !r.StartedAt.IsZero() {
 		invocation.StartTimeUTC = r.StartedAt.UTC().Format(time.RFC3339Nano)
 	}
@@ -224,6 +250,13 @@ func renderSARIF(w io.Writer, r *types.Report) error {
 		},
 	}
 
+	if r.Coverage != nil {
+		run.Properties["coverage"] = r.Coverage
+	}
+	if r.Incomplete {
+		run.Properties["incomplete"] = true
+		run.Properties["summary"] = r.Summary
+	}
 	log := sarifLog{
 		Schema:  sarifSchemaURL,
 		Version: "2.1.0",

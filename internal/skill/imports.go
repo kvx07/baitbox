@@ -17,7 +17,7 @@ var (
 // copy only. The original text and line layout are used for the report.
 func resolveImports(content, ext string) string {
 	switch ext {
-	case ".ts", ".js", ".mjs", ".cjs":
+	case ".ts", ".js", ".jsx", ".tsx", ".mjs", ".cjs":
 	default:
 		return content
 	}

@@ -58,6 +58,7 @@ func finish(r *types.Report, err error) {
 	})
 	r.RiskScore, r.Verdict = types.ComputeVerdict(r.Findings)
 	if err != nil {
+		r.Incomplete = true
 		r.Summary = "Incomplete. " + r.Summary
 		// A failed probe cannot establish that a target is safe.
 		if r.Verdict == types.VerdictSafe {
@@ -84,6 +85,12 @@ func DetonateMCP(ctx context.Context, opts Options) (r *types.Report, err error)
 		return nil, errors.New("missing MCP command")
 	}
 	start := time.Now()
+	// Include cleanup errors in the final status as well as probe errors.
+	defer func() {
+		if r != nil {
+			finish(r, err)
+		}
+	}()
 	// Resolve explicit relative executables before switching to the vault.
 	// Leave bare commands to exec.LookPath and never interpret arguments.
 	command := slices.Clone(opts.Command)
@@ -134,7 +141,6 @@ func DetonateMCP(ctx context.Context, opts Options) (r *types.Report, err error)
 	r.Summary = fmt.Sprintf("Discovered %s and made %s. Recorded %s and %s.",
 		count(len(result.ToolsDiscovered), "tool"), count(result.ToolsInvoked, "tool call"),
 		count(len(r.NetworkEvents), "network request"), count(len(r.FileChanges), "file change"))
-	finish(r, err)
 	return r, err
 }
 
@@ -189,6 +195,12 @@ func ScanTarget(ctx context.Context, target string, opts Options) (r *types.Repo
 		return nil, errors.New("missing scan target")
 	}
 	start := time.Now()
+	// Include cleanup errors in the final status as well as probe errors.
+	defer func() {
+		if r != nil {
+			finish(r, err)
+		}
+	}()
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
@@ -243,7 +255,10 @@ func ScanTarget(ctx context.Context, target string, opts Options) (r *types.Repo
 	}
 	r.Findings = append(r.Findings, result.Findings...)
 	r.Timeline = append(r.Timeline, result.Timeline...)
+	r.Coverage = &result.Coverage
 	r.Summary = fmt.Sprintf("Scanned %s and recorded %s.", count(result.FilesScanned, "file"), count(len(r.Findings), "finding"))
-	finish(r, err)
+	if errors.Is(err, skill.ErrNoScannableFiles) {
+		r.Summary += " No eligible text files."
+	}
 	return r, err
 }

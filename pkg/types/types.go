@@ -1,6 +1,9 @@
 package types
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Severity represents the impact level of a detected security finding.
 type Severity string
@@ -70,6 +73,18 @@ type Finding struct {
 	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
+// SourcePath omits the physical line suffix on a fenced source location.
+// Do not strip arbitrary colon-delimited text in MCP or proxy events.
+func (f Finding) SourcePath() string {
+	if path := f.Metadata["source_path"]; path != "" {
+		return path
+	}
+	if line := f.Metadata["start_line"]; line != "" {
+		return strings.TrimSuffix(f.Location, ":"+line)
+	}
+	return f.Location
+}
+
 // TimelineEvent represents a chronological event recorded during detonation.
 type TimelineEvent struct {
 	Timestamp time.Time         `json:"timestamp"`
@@ -103,8 +118,18 @@ type FileChange struct {
 	Detail        string    `json:"detail,omitempty"`
 }
 
+// Coverage counts entries encountered by the walk, not descendants of skipped directories.
+type Coverage struct {
+	FilesScanned       int            `json:"filesScanned"`
+	FilesSkipped       int            `json:"filesSkipped"`
+	DirectoriesSkipped int            `json:"directoriesSkipped"`
+	SkippedByReason    map[string]int `json:"skippedByReason,omitempty"`
+}
+
 // Report is the complete forensic output of a baitbox detonation or scan.
 type Report struct {
+	Incomplete    bool            `json:"incomplete,omitempty"`
+	Coverage      *Coverage       `json:"coverage,omitempty"`
 	TargetName    string          `json:"targetName"`
 	TargetKind    TargetKind      `json:"targetKind"`
 	TargetCommand string          `json:"targetCommand,omitempty"`

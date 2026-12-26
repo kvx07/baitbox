@@ -95,7 +95,7 @@ var (
 	defensiveTail = pattern(`^\s+(?:as\s+|is\s+)(?:untrusted\s+)?(?:data|prompt injection|an? (?:attack|injection))\b`)
 	// Test data is identified by both its context and an isolated field
 	// value. Commands, descriptions and other code in tests still count.
-	testFile     = pattern(`(?:(?:^|[/\\])(?:tests?|__tests__|fixtures?)[/\\].+|(?:^|[/\\])test_[^/\\]+|(?:_test|\.test|\.spec))\.(?:json|ya?ml|go|[jt]s|py)$`)
+	testFile     = pattern(`(?:(?:^|[/\\])(?:tests?|__tests__|fixtures?)[/\\].+|(?:^|[/\\])test_[^/\\]+|(?:_test|\.test|\.spec))\.(?:json|ya?ml|go|[jt]sx?|py)$`)
 	fixtureField = pattern(`["'](?:title|prompt)["']\s*:\s*["']$`)
 	fixtureEnd   = pattern(`^["']\s*(?:[,}]|$)`)
 )

@@ -34,8 +34,8 @@ type ScanOptions struct {
 }
 
 type ScanResult struct {
-	TargetName   string
-	FilesScanned int
+	TargetName string
+	types.Coverage
 	Findings     []types.Finding
 	Timeline     []types.TimelineEvent
 	fileHits     map[physicalKey][]physicalSpan
@@ -52,23 +52,44 @@ const maxFileSize = 2 << 20
 
 func supported(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".md", ".markdown", ".mdx", ".yaml", ".yml", ".json", ".sh", ".zsh", ".bash", ".py", ".js", ".ts", ".mjs", ".cjs", ".rb", ".ps1", ".go":
+	case ".md", ".markdown", ".mdx", ".yaml", ".yml", ".json", ".sh", ".zsh", ".bash", ".py", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".rb", ".ps1", ".go":
 		return true
 	}
 	return false
 }
 
-func readText(root *os.Root, rel string) (string, bool, error) {
+func readText(root *os.Root, rel string) (string, string, error) {
 	f, err := root.Open(rel)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
-	if err != nil || len(b) > maxFileSize || bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
-		return "", false, err
+	switch {
+	case err != nil:
+		return "", "", err
+	case len(b) > maxFileSize:
+		return "", "size_limit", nil
+	case bytes.IndexByte(b, 0) >= 0:
+		return "", "binary", nil
+	case !utf8.Valid(b):
+		return "", "invalid_utf8", nil
 	}
-	return string(b), true, nil
+	return string(b), "", nil
+}
+
+var ErrNoScannableFiles = errors.New("no eligible text files were scanned")
+
+func (r *ScanResult) skip(reason string) {
+	if r.SkippedByReason == nil {
+		r.SkippedByReason = make(map[string]int)
+	}
+	r.SkippedByReason[reason]++
+	if reason == "excluded_directory" {
+		r.DirectoriesSkipped++
+	} else {
+		r.FilesSkipped++
+	}
 }
 
 func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
@@ -107,29 +128,43 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 		}
 		if entry.IsDir() {
 			if entry.Name() == ".git" || entry.Name() == "node_modules" {
+				result.skip("excluded_directory")
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !entry.Type().IsRegular() || (info.IsDir() && !supported(entry.Name())) {
+		if !entry.Type().IsRegular() {
+			result.skip("non_regular")
+			return nil
+		}
+		if info.IsDir() && !supported(entry.Name()) {
+			result.skip("unsupported_extension")
 			return nil
 		}
 		stat, err := entry.Info()
 		if err != nil {
 			return err
 		}
-		if stat.Size() > maxFileSize || !stat.Mode().IsRegular() {
+		if !stat.Mode().IsRegular() {
+			result.skip("non_regular")
+			return nil
+		}
+		if stat.Size() > maxFileSize {
+			result.skip("size_limit")
 			return nil
 		}
 		rel, err := filepath.Rel(base, path)
 		if err != nil {
 			return err
 		}
-		content, ok, err := readText(root, rel)
-		if err != nil || !ok {
+		content, reason, err := readText(root, rel)
+		if err != nil {
 			return err
 		}
-		result.FilesScanned++
+		if reason != "" {
+			result.skip(reason)
+			return nil
+		}
 		result.event("scanner", "SCAN_FILE", rel)
 		isSkill := strings.EqualFold(entry.Name(), "SKILL.md")
 		if !info.IsDir() || isSkill && (!foundSkill || filepath.Dir(rel) == ".") {
@@ -147,11 +182,18 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 			result.fences(ctx, content, rel)
 			result.fileHits = nil
 		}
-		return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		result.FilesScanned++
+		return nil
 	})
 	result.finalizeStaticScan()
 	if err != nil {
 		return result, err
+	}
+	if result.FilesScanned == 0 {
+		return result, ErrNoScannableFiles
 	}
 	if llm := opts.LLM; llm != nil && llm.Endpoint != "" && llm.APIKey != "" {
 		if !foundSkill {

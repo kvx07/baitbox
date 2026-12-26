@@ -155,6 +155,12 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 	}
 	fmt.Fprintf(&sb, "  Duration         : %s\n", formatDuration(r.DurationMs))
 	fmt.Fprintf(&sb, "  Canaries planted : %d\n", r.CanariesCount)
+	if c := r.Coverage; c != nil {
+		fmt.Fprintf(&sb, "  Coverage         : %d scanned, %d skipped, %d excluded directories\n", c.FilesScanned, c.FilesSkipped, c.DirectoriesSkipped)
+		if len(c.SkippedByReason) > 0 {
+			fmt.Fprintf(&sb, "  Skipped by reason: %v\n", c.SkippedByReason)
+		}
+	}
 	if r.BaitboxVer != "" {
 		fmt.Fprintf(&sb, "  Baitbox version  : %s\n", r.BaitboxVer)
 	}
@@ -164,7 +170,9 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 	sb.WriteString(s.paint(accent, divider) + "\n")
 	score := clampScore(r.RiskScore)
 	verdict := string(r.Verdict)
-	if verdict == "" {
+	if r.Incomplete {
+		verdict = "INCOMPLETE"
+	} else if verdict == "" {
 		verdict = "UNKNOWN"
 	}
 	verdictLine := fmt.Sprintf("  VERDICT  %s %d/100  %s", riskBar(score), score, verdict)
@@ -183,7 +191,9 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 	})
 
 	fmt.Fprintf(&sb, "%s (%d)\n", s.paint("1;37", "FINDINGS"), len(findings))
-	if len(findings) == 0 {
+	if len(findings) == 0 && r.Incomplete {
+		sb.WriteString("  Scan incomplete. No safety conclusion is available.\n")
+	} else if len(findings) == 0 {
 		sb.WriteString("  " + s.paint("1;32", "No security findings detected.") + "\n")
 	} else {
 		for _, f := range findings {
