@@ -11,6 +11,10 @@
 
 **English** | [简体中文](./README_CN.md)
 
+<br />
+
+<img src="./assets/demo.gif" alt="Baitbox v0.2.0 live terminal demo catching 4/4 attacks with 0 false positives" width="840" />
+
 </div>
 
 ---
@@ -23,15 +27,22 @@ MCP servers and `SKILL.md` agent skills often run with access to your shell, you
 
 ## Quickstart
 
-### 1. Build or Install (single Go binary, zero third-party deps)
+### 1. Install or Build (single Go binary, zero third-party deps)
 
 ```bash
-# Build from a local checkout
-go build -o baitbox ./cmd/baitbox
-
-# Or install with Go (requires the module to be published first)
+# Install the latest published release with Go
 go install github.com/kvx07/baitbox/cmd/baitbox@latest
+
+# Or build from a local checkout
+go build -o baitbox ./cmd/baitbox
 ```
+
+Prebuilt binaries for macOS, Linux, and Windows are also available on [GitHub Releases](https://github.com/kvx07/baitbox/releases).
+
+### What's New in `v0.2.0`
+- **Language-Aware Static Flow Engine**: Parses Shell, JavaScript/TypeScript, and Python statements, literals, comments, and data-flow directions to catch wrapped shell/JS exfiltration while eliminating false positives on documentation comments and prose.
+- **Markdown Fence Precision & Physical Attribution**: Distinguishes executable fenced code blocks from Markdown prose, strips markup redirects from shell redirects, and maps every finding back to its exact physical source location.
+- **Hardened Recall & Regression Suite**: 7 rounds of RC regression suites across `cmd/baitbox`, `internal/scanner`, and `internal/skill` — all passing `go test -race ./...`.
 
 ### 2. Run the Built-in Live Demo
 

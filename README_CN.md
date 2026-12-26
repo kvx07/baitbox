@@ -11,6 +11,10 @@
 
 [English](./README.md) | **简体中文**
 
+<br />
+
+<img src="./assets/demo.gif" alt="Baitbox v0.2.0 终端实时演示：4/4 恶意攻击全抓获，0 误报" width="840" />
+
 </div>
 
 ---
@@ -23,15 +27,22 @@ MCP Server 与 `SKILL.md` 技能包往往享有你的终端、`~/.ssh`、`.env` 
 
 ## 快速上手
 
-### 1. 构建或安装（纯 Go 标准库单文件，零第三方依赖）
+### 1. 安装或构建（纯 Go 标准库单文件，零第三方依赖）
 
 ```bash
-# 从本地源码构建
-go build -o baitbox ./cmd/baitbox
-
-# 或通过 Go 安装（需等待模块正式发布后可用）
+# 使用 Go 一键安装最新版本
 go install github.com/kvx07/baitbox/cmd/baitbox@latest
+
+# 或从本地源码构建
+go build -o baitbox ./cmd/baitbox
 ```
+
+也可直接从 [GitHub Releases](https://github.com/kvx07/baitbox/releases) 下载 macOS、Linux、Windows 预编译单文件。
+
+### `v0.2.0` 核心升级
+- **语言感知静态数据流引擎**：理解 Shell、JavaScript/TypeScript 与 Python 的语句结构、字面量、注释与数据流方向，精准捕获多层包装的 Shell/JS 外传载荷，同时大幅压低对文档注释和普通文本的误报。
+- **Markdown 围栏消歧与物理位置归因**：精准区分 Markdown 正文与可执行代码块、区分 HTML/标记符号与 Shell 重定向，并将每条告警精确归因回物理文件与代码片段。
+- **7 轮 RC 回归测试加固**：覆盖 `cmd/baitbox`、`internal/scanner`、`internal/skill` 的全套竞态与回归测试，全量通过 `go test -race ./...`。
 
 ### 2. 运行内置实时演示
 
