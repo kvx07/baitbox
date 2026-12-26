@@ -1,0 +1,169 @@
+name: "Baitbox Security Honeypot"
+description: "Detonate untrusted MCP servers and AI Agent Skills in a canary-laced honeypot and emit SARIF 2.1.0 security reports."
+author: "kvx07"
+
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  target:
+    description: "Local path or remote Git/GitHub URL to scan (used when mode is scan)."
+    required: false
+    default: "."
+  mode:
+    description: "Execution mode: 'scan' (Skills/repos) or 'detonate' (live MCP server)."
+    required: false
+    default: "scan"
+  format:
+    description: "Report format: 'terminal', 'json', or 'sarif'."
+    required: false
+    default: "sarif"
+  output-file:
+    description: "File path to write SARIF/JSON report output."
+    required: false
+    default: "baitbox.sarif"
+  fail-on:
+    description: "Minimum verdict that fails the workflow step: 'suspicious' or 'malicious'."
+    required: false
+    default: "malicious"
+  command:
+    description: "MCP server command to execute when mode is 'detonate' (e.g. 'npx -y @some/mcp-server')."
+    required: false
+    default: ""
+
+outputs:
+  output-file:
+    description: "Path to the generated report file (when format is sarif or json)."
+    value: ${{ steps.run.outputs.output-file }}
+  exit-code:
+    description: "Raw Baitbox exit code (0 = SAFE, 1 = SUSPICIOUS, 2 = MALICIOUS)."
+    value: ${{ steps.run.outputs.exit-code }}
+  verdict:
+    description: "Computed verdict string (SAFE, SUSPICIOUS, MALICIOUS, or ERROR)."
+    value: ${{ steps.run.outputs.verdict }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: "1.24"
+        cache: false
+
+    - name: Build Baitbox
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        BIN_PATH="${RUNNER_TEMP}/baitbox"
+        (cd "${ACTION_PATH}" && go build -o "${BIN_PATH}" ./cmd/baitbox)
+        chmod +x "${BIN_PATH}"
+
+    - name: Run Baitbox
+      id: run
+      shell: bash
+      env:
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT_FILE: ${{ inputs.output-file }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_COMMAND: ${{ inputs.command }}
+      run: |
+        set -euo pipefail
+
+        BIN_PATH="${RUNNER_TEMP}/baitbox"
+
+        case "${INPUT_MODE}" in
+          scan|detonate) ;;
+          *)
+            echo "::error::Invalid mode '${INPUT_MODE}'. Expected 'scan' or 'detonate'."
+            exit 1
+            ;;
+        esac
+
+        case "${INPUT_FORMAT}" in
+          terminal|json|sarif) ;;
+          *)
+            echo "::error::Invalid format '${INPUT_FORMAT}'. Expected 'terminal', 'json', or 'sarif'."
+            exit 1
+            ;;
+        esac
+
+        case "${INPUT_FAIL_ON}" in
+          suspicious|malicious) ;;
+          *)
+            echo "::error::Invalid fail-on '${INPUT_FAIL_ON}'. Expected 'suspicious' or 'malicious'."
+            exit 1
+            ;;
+        esac
+
+        CMD=("${BIN_PATH}")
+        if [ "${INPUT_MODE}" = "scan" ]; then
+          CMD+=("scan" "--format" "${INPUT_FORMAT}" "${INPUT_TARGET}")
+        else
+          if [ -z "${INPUT_COMMAND}" ]; then
+            echo "::error::Input 'command' is required when mode is 'detonate'."
+            exit 1
+          fi
+          CMD+=("detonate" "--format" "${INPUT_FORMAT}" "--")
+          SHELL_META='[|&;<>()$`"'"'"'\*?]'
+          if [[ "${INPUT_COMMAND}" =~ ${SHELL_META} ]]; then
+            CMD+=("sh" "-c" "${INPUT_COMMAND}")
+          else
+            read -r -a DETONATE_ARGS <<< "${INPUT_COMMAND}"
+            CMD+=("${DETONATE_ARGS[@]}")
+          fi
+        fi
+
+        WRITE_FILE=false
+        if [ "${INPUT_FORMAT}" = "sarif" ] || [ "${INPUT_FORMAT}" = "json" ]; then
+          if [ -n "${INPUT_OUTPUT_FILE}" ]; then
+            WRITE_FILE=true
+            mkdir -p "$(dirname "${INPUT_OUTPUT_FILE}")"
+          fi
+        fi
+
+        set +e
+        if [ "${WRITE_FILE}" = true ]; then
+          "${CMD[@]}" > "${INPUT_OUTPUT_FILE}"
+          EXIT_CODE=$?
+          echo "Baitbox wrote ${INPUT_FORMAT} report to ${INPUT_OUTPUT_FILE}"
+          echo "output-file=${INPUT_OUTPUT_FILE}" >> "${GITHUB_OUTPUT}"
+        else
+          "${CMD[@]}"
+          EXIT_CODE=$?
+          echo "output-file=" >> "${GITHUB_OUTPUT}"
+        fi
+        set -e
+
+        VERDICT="ERROR"
+        case "${EXIT_CODE}" in
+          0) VERDICT="SAFE" ;;
+          1) VERDICT="SUSPICIOUS" ;;
+          2) VERDICT="MALICIOUS" ;;
+        esac
+
+        echo "exit-code=${EXIT_CODE}" >> "${GITHUB_OUTPUT}"
+        echo "verdict=${VERDICT}" >> "${GITHUB_OUTPUT}"
+        echo "Baitbox verdict: ${VERDICT} (exit code ${EXIT_CODE})"
+
+        if [ "${EXIT_CODE}" -eq 0 ]; then
+          exit 0
+        elif [ "${EXIT_CODE}" -eq 1 ]; then
+          if [ "${INPUT_FAIL_ON}" = "suspicious" ]; then
+            echo "::error::Baitbox verdict is SUSPICIOUS (fail-on=suspicious)."
+            exit 1
+          fi
+          echo "::warning::Baitbox verdict is SUSPICIOUS (allowed by fail-on=malicious)."
+          exit 0
+        elif [ "${EXIT_CODE}" -eq 2 ]; then
+          echo "::error::Baitbox verdict is MALICIOUS."
+          exit 2
+        else
+          echo "::error::Baitbox execution failed with exit code ${EXIT_CODE}."
+          exit "${EXIT_CODE}"
+        fi
