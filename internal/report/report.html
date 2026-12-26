@@ -254,7 +254,8 @@ footer{font-size:12.5px;padding:21px 0 36px;text-align:center}
               <p class="description">{{.Description}}</p>
               {{if .Evidence}}<code class="excerpt">{{.Evidence}}</code>{{end}}
               <p class="guidance"><b>Review</b> · {{.Explanation.Guidance}}</p>
-              <div class="trail"><span>{{.Explanation.Basis}}</span><span>+{{.Explanation.Points}} points</span>{{if .Occurrences}}<span>{{.Occurrences}} occurrences</span>{{end}}{{if .State}}<span>Baseline · {{.State}}</span>{{end}}</div>
+              <div class="trail"><span>{{.Explanation.Basis}}</span><span>{{.Explanation.Confidence}} confidence</span><span>+{{.Explanation.Points}} points</span>{{if .Occurrences}}<span>{{.Occurrences}} occurrences</span>{{end}}{{if .State}}<span>Baseline · {{.State}}</span>{{end}}</div>
+              <small class="muted">{{.Explanation.ConfidenceReason}}</small>
             </div>
           </details>
           {{end}}

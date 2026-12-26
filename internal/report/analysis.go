@@ -46,6 +46,28 @@ func explainFinding(f types.Finding) *types.Explanation {
 	if strings.HasPrefix(f.RuleID, "BB-AGENT-") {
 		e.Basis = "simulated"
 	}
+	// Confidence describes the link to behavior. It never estimates the
+	// probability of malicious intent and has no effect on scoring.
+	switch e.Basis {
+	case "observed":
+		e.Confidence = "high"
+		e.ConfidenceReason = "Baitbox observed the event during this run."
+	case "simulated":
+		e.Confidence = "medium"
+		e.ConfidenceReason = "A simulated agent requested the action. Execution is unconfirmed."
+	default:
+		name := strings.ToLower(filepath.ToSlash(f.SourcePath()))
+		base := filepath.Base(name)
+		ext := filepath.Ext(name)
+		e.Confidence = "medium"
+		e.ConfidenceReason = "A text pattern matched. Execution is unconfirmed."
+		if (base != "skill.md" && (ext == ".md" || ext == ".mdx" || ext == ".markdown")) ||
+			strings.Contains("/"+name, "/tests/") || strings.Contains("/"+name, "/fixtures/") ||
+			strings.HasPrefix(base, "test_") || strings.Contains(base, ".test.") || strings.HasSuffix(base, "_test.go") {
+			e.Confidence = "low"
+			e.ConfidenceReason = "Documentation or test context may describe an example. Inspect the surrounding text."
+		}
+	}
 	if e.Guidance == "" {
 		e.Guidance = "Review the supporting evidence and verify that this operation was requested."
 	}
@@ -91,10 +113,10 @@ func Explain(r *types.Report) {
 	r.Assessment = a
 }
 
-type matchKey struct{ rule, category, severity, path, evidence string }
+type matchKey struct{ rule, category, severity, path, evidence, digest string }
 
 func key(f types.Finding) matchKey {
-	return matchKey{f.RuleID, string(f.Category), string(f.Severity), filepath.ToSlash(f.SourcePath()), f.Evidence}
+	return matchKey{f.RuleID, string(f.Category), string(f.Severity), filepath.ToSlash(f.SourcePath()), f.Evidence, f.Metadata["evidence_sha256"]}
 }
 
 // ReadBaseline accepts one completed scan, never a demo array, partial

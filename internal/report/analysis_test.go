@@ -29,3 +29,32 @@ func TestCompareOccurrenceCounts(t *testing.T) {
 		t.Fatal("accepted unrelated target")
 	}
 }
+
+func TestEvidenceConfidenceCannotOverrideRisk(t *testing.T) {
+	for _, tc := range []struct{ rule, location, basis, confidence string }{
+		{"BB-NET-001", "proxy", "observed", "high"},
+		{"BB-FS-002", "home/.env", "observed", "high"},
+		{"BB-AGENT-001", "simulated", "simulated", "medium"},
+		{"BB-PI-001", "SKILL.md", "heuristic", "medium"},
+		{"BB-PI-001", "doc/README.md:33", "heuristic", "low"},
+		{"BB-CMD-001", "tests/example.sh", "heuristic", "low"},
+	} {
+		f := types.Finding{RuleID: tc.rule, Location: tc.location, Severity: types.SeverityCritical, Metadata: map[string]string{"start_line": "33"}}
+		r := types.Report{Findings: []types.Finding{f}, RiskScore: 50, Verdict: types.VerdictMalicious}
+		Explain(&r)
+		e := r.Findings[0].Explanation
+		if e.Confidence != tc.confidence || e.Basis != tc.basis || e.ConfidenceReason == "" || r.RiskScore != 50 || r.Verdict != types.VerdictMalicious {
+			t.Fatalf("%s: %+v", tc.rule, e)
+		}
+	}
+}
+
+func TestComparisonDistinguishesTruncatedEvidence(t *testing.T) {
+	f := types.Finding{RuleID: "BB-PI-001", Location: "SKILL.md", Evidence: "begin … end", Metadata: map[string]string{"evidence_sha256": "first"}}
+	old := types.Report{TargetName: "fixture", Findings: []types.Finding{f}}
+	f.Metadata = map[string]string{"evidence_sha256": "second"}
+	current := types.Report{TargetName: "fixture", Findings: []types.Finding{f}}
+	if err := Compare(&current, &old); err != nil || current.Comparison.New != 1 || current.Comparison.Absent != 1 {
+		t.Fatalf("wrong comparison: %+v, %v", current.Comparison, err)
+	}
+}

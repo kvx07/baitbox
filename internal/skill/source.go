@@ -2,6 +2,8 @@ package skill
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"sort"
 	"strconv"
 	"strings"
@@ -278,6 +280,10 @@ func boundEvidence(f *types.Finding) {
 		right++
 	}
 	f.Evidence = evidence[:left] + marker + evidence[right:]
+	// Comparisons must distinguish different middle sections even when
+	// the two displayed excerpts happen to be identical.
+	digest := sha256.Sum256([]byte(evidence))
+	metadata(f)["evidence_sha256"] = hex.EncodeToString(digest[:])
 	metadata(f)["evidence_truncated"] = "true"
 	f.Metadata["evidence_original_bytes"] = strconv.Itoa(len(evidence))
 }

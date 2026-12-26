@@ -233,7 +233,7 @@ func renderTerminal(w io.Writer, r *types.Report, opts RenderOptions) error {
 				fmt.Fprintf(&sb, "    Baseline: %s\n", f.BaselineState)
 			}
 			if e := f.Explanation; e != nil {
-				fmt.Fprintf(&sb, "    Basis: %s (+%d points before cap)\n    Review: %s\n", e.Basis, e.Points, e.Guidance)
+				fmt.Fprintf(&sb, "    Basis: %s (+%d points before cap)\n    Evidence confidence: %s. %s\n    Review: %s\n", e.Basis, e.Points, e.Confidence, e.ConfidenceReason, e.Guidance)
 			}
 
 			if opts.Verbose {

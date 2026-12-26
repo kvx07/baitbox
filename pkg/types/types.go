@@ -130,9 +130,11 @@ type Coverage struct {
 
 // Explanation describes the provenance of evidence, not a statistical probability.
 type Explanation struct {
-	Basis    string `json:"basis"`
-	Points   int    `json:"points"`
-	Guidance string `json:"guidance"`
+	Confidence       string `json:"confidence"`
+	ConfidenceReason string `json:"confidenceReason"`
+	Basis            string `json:"basis"`
+	Points           int    `json:"points"`
+	Guidance         string `json:"guidance"`
 }
 
 // Assessment preserves the normal verdict while showing the influence of repeated rules.

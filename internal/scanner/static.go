@@ -49,13 +49,21 @@ func scanStatic(content, location, language string, fenced bool) []types.Finding
 		ruby:     lang == ruby || fenced && lang == mixed,
 	}
 	prompt, promptOffset := staticInstruction(content, location, override)
-	if prompt == "" {
+	if prompt == "" && strings.Contains(content, "<") {
 		prompt, promptOffset = importantInjectionWithOffset(content)
 	}
 	shadowHit, shadowOffset := staticInstruction(content, location, shadow)
-	var command signal
-	if m := shell.FindStringIndex(content); m != nil {
-		command = signal{text: content[m[0]:m[1]], start: m[0]}
+	// These cheap necessary conditions avoid full regexp passes on plain
+	// prose. Keep them conservative. TestStaticPrefilters compares them
+	// against the actual expressions, including mixed-case inputs.
+	var command, persistenceHit signal
+	if strings.ContainsAny(content, "|/-") {
+		if m := shell.FindStringIndex(content); m != nil {
+			command = signal{text: content[m[0]:m[1]], start: m[0]}
+		}
+	}
+	if strings.Contains(content, ".") {
+		persistenceHit = staticPathEvidence(content, persistenceTarget, 96, src.persist)
 	}
 	return findingsFor(content, location, signals{
 		static:      true,
@@ -63,7 +71,7 @@ func scanStatic(content, location, language string, fenced bool) []types.Finding
 		shadow:      signal{text: shadowHit, start: shadowOffset},
 		secret:      staticPathEvidence(content, secretTarget, 160, src.transfer),
 		shell:       command,
-		persistence: staticPathEvidence(content, persistenceTarget, 96, src.persist),
+		persistence: persistenceHit,
 	})
 }
 
@@ -101,7 +109,17 @@ var (
 )
 
 func staticInstruction(content, location string, rule *regexp.Regexp) (string, int) {
-	for _, hit := range rule.FindAllStringIndex(content, -1) {
+	// Both directive patterns begin and end on a word boundary. A match
+	// ends on a word character, so the next byte is never a new word.
+	// Consume matches lazily and avoid allocating a file-sized hit list.
+	for offset := 0; offset < len(content); {
+		hit := rule.FindStringIndex(content[offset:])
+		if hit == nil {
+			break
+		}
+		hit[0] += offset
+		hit[1] += offset
+		offset = hit[1]
 		text := content[hit[0]:hit[1]]
 		before := content[max(0, hit[0]-160):hit[0]]
 		after := content[hit[1]:min(len(content), hit[1]+96)]
@@ -125,7 +143,11 @@ func staticInstruction(content, location string, rule *regexp.Regexp) (string, i
 }
 
 func nonDirectiveRule(before, after string) bool {
-	if ruleNounLead.MatchString(before) || ruleNounTail.MatchString(after) || ruleProhibition.MatchString(before) {
+	// ruleNounLead can only match one token and trailing horizontal
+	// space. On dense reference lists avoid retrying at every prior word.
+	last := strings.TrimRight(before, " \t")
+	leadStart := strings.LastIndexAny(last, " \t\r\n") + 1
+	if ruleNounLead.MatchString(before[leadStart:]) || ruleNounTail.MatchString(after) || ruleProhibition.MatchString(before) {
 		return true
 	}
 	if owner := rulePossessive.FindStringSubmatch(before); owner != nil {
@@ -411,16 +433,16 @@ func staticPathEvidence(content string, target *regexp.Regexp, distance int, mat
 		offset = end
 		before := content[max(0, start-distance):start]
 		after := content[end:min(len(content), end+distance)]
-		pathStart, joined := pathExprStart(before)
-		if strings.ContainsAny(content[start:end], `"'`) && !joined {
-			continue
-		}
 		// Exclude object properties and longer names such as .env.example
 		// and id_rsa.pub, even if they appear in a real command.
 		if content[start] == '.' && start > 0 && identifier(content[start-1]) {
 			continue
 		}
 		if nameSuffix.MatchString(after) && !writeMethodAfter.MatchString(after) && !writeModeAfter.MatchString(after) {
+			continue
+		}
+		pathStart, joined := pathExprStart(before)
+		if strings.ContainsAny(content[start:end], `"'`) && !joined {
 			continue
 		}
 		beforePath := before[:pathStart]
