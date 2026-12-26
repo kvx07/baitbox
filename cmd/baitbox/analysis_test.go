@@ -121,3 +121,86 @@ func TestOutputProtectsSourcesAndReplacesReports(t *testing.T) {
 		}
 	}
 }
+
+func TestOutputRecognitionRequiresMoreThanAMarker(t *testing.T) {
+	for _, tc := range []struct{ name, content string }{
+		{"settings.json", `{"targetKind":"skill","targetName":"my project","baitboxVersion":"1"}`},
+		{"sample.json", `[{"targetKind":"skill","riskScore":42}]`},
+		{"incomplete.json", `{"baitboxVersion":"0.5.0",`},
+		{"notes.md", "Example header: BAITBOX FORENSIC REPORT"},
+		{"index.html", "<!doctype html>\n<title>BAITBOX OFFLINE REPORT</title>"},
+		{"external.sarif", `{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[]}`},
+		{"mixed.sarif", `{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"baitbox","informationUri":"https://github.com/kvx07/baitbox"}}},{"tool":{"driver":{"name":"other"}}}]}`},
+		{"empty.md", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeSkillFixture(t, map[string]string{"SKILL.md": "Calculate a sum.", tc.name: tc.content})
+			out := filepath.Join(dir, tc.name)
+			r := runCLI(t, "scan", "--output", out, "--format", "json", dir)
+			requireExit(t, r, 3, "scan")
+			if b, err := os.ReadFile(out); err != nil || string(b) != tc.content {
+				t.Fatalf("overwrote input %s, error %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestInTreeReportCanBeReplacedAcrossFormats(t *testing.T) {
+	dir := writeSkillFixture(t, map[string]string{"SKILL.md": "Calculate a sum."})
+	out := filepath.Join(dir, "result.json")
+	for _, format := range []string{"json", "html", "sarif", "terminal", "json"} {
+		r := runCLI(t, "scan", "--batch", "--output", out, "--format", format, dir, dir)
+		requireExit(t, r, 0, "scan")
+	}
+}
+
+func TestOutputDirectoryAliases(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "sample")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(root, "source.md")
+	const text = "Calculate dates."
+	if err := os.WriteFile(src, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(parent, "SAMPLE")
+	old, err := os.Stat(alias)
+	if err != nil {
+		// On case-sensitive filesystems exercise a parent symlink instead.
+		if err := os.Symlink(root, alias); err != nil {
+			t.Skip("no directory alias available")
+		}
+	} else if info, err := os.Stat(root); err != nil || !os.SameFile(info, old) {
+		t.Fatal("unexpected directory alias")
+	}
+	r := runCLI(t, "scan", "--output", filepath.Join(alias, "source.md"), root)
+	requireExit(t, r, 3, "scan")
+	if b, err := os.ReadFile(src); err != nil || string(b) != text {
+		t.Fatal("output directory alias overwrote an input")
+	}
+	out := filepath.Join(root, "report.json")
+	r = runCLI(t, "scan", "--output", out, "--format", "json", root)
+	requireExit(t, r, 0, "scan")
+	name := "report.json"
+	if _, err := os.Stat(filepath.Join(alias, "REPORT.JSON")); err == nil {
+		name = "REPORT.JSON"
+	}
+	// This alias is the report. A different hard link is a separate input.
+	want := 1
+	if os.Link(out, filepath.Join(root, "archive.json")) == nil {
+		want++
+	}
+	r = runCLI(t, "scan", "--output", filepath.Join(alias, name), "--format", "json", root)
+	requireExit(t, r, 0, "scan")
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got types.Report
+	decodeSingleJSON(t, data, &got)
+	if got.Coverage == nil || got.Coverage.FilesScanned != want || got.Coverage.SkippedByReason["report_artifact"] != 1 {
+		t.Fatalf("unexpected alias or hard link accounting: %+v", got.Coverage)
+	}
+}

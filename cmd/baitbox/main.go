@@ -323,6 +323,10 @@ func runScan(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "baitbox scan: --batch is static only; use a single target for LLM simulation")
 		return exitError
 	}
+	// Use the same path that writeOutput will rename into.
+	if *outputPath != "" {
+		*outputPath = filepath.Clean(*outputPath)
+	}
 	for _, target := range pos {
 		if strings.TrimSpace(target) == "" || sameFile(target, *outputPath) || sameFile(target, *baselinePath) {
 			fmt.Fprintln(stderr, "baitbox scan: target must be nonempty and distinct from report paths")
@@ -426,7 +430,15 @@ func protectInputs(targets []string, output string) error {
 	if !st.Mode().IsRegular() {
 		return errors.New("output must be a regular file")
 	}
-	if st.Size() == 0 {
+	// Compare actual directories, since different spellings may identify
+	// the same directory on a case-insensitive or normalizing filesystem.
+	var roots []os.FileInfo
+	for _, target := range targets {
+		if info, err := os.Stat(target); err == nil && info.IsDir() {
+			roots = append(roots, info)
+		}
+	}
+	if len(roots) == 0 {
 		return nil
 	}
 	dest, err := filepath.EvalSymlinks(output)
@@ -437,36 +449,24 @@ func protectInputs(targets []string, output string) error {
 	if err != nil {
 		return err
 	}
-	for _, target := range targets {
-		if info, err := os.Stat(target); err != nil || !info.IsDir() {
-			continue
-		}
-		dir, err := filepath.EvalSymlinks(target)
+	for dir := filepath.Dir(dest); ; dir = filepath.Dir(dir) {
+		parent, err := os.Stat(dir)
 		if err != nil {
 			return err
 		}
-		dir, err = filepath.Abs(dir)
-		if err != nil {
-			return err
-		}
-		if rel, err := filepath.Rel(dir, dest); err != nil || !filepath.IsLocal(rel) {
-			continue
-		}
-		f, err := os.Open(output)
-		if err != nil {
-			return err
-		}
-		head, err := io.ReadAll(io.LimitReader(f, 2048))
-		f.Close()
-		if err != nil {
-			return err
-		}
-		for _, marker := range []string{"BAITBOX FORENSIC REPORT", "BAITBOX OFFLINE REPORT", `"targetKind":`, `"baitboxVersion":`, defaultSARIFSchema} {
-			if bytes.Contains(head, []byte(marker)) {
-				return nil
+		for _, root := range roots {
+			if !os.SameFile(root, parent) {
+				continue
 			}
+			ok, err := report.IsArtifact(output)
+			if err != nil || ok {
+				return err
+			}
+			return errors.New("refusing to overwrite a source file inside the scan target, choose a separate report path")
 		}
-		return errors.New("refusing to overwrite a source file inside the scan target, choose a separate report path")
+		if dir == filepath.Dir(dir) {
+			break
+		}
 	}
 	return nil
 }

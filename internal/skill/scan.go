@@ -93,6 +93,60 @@ func (r *ScanResult) skip(reason string) {
 	}
 }
 
+// Report exclusions refer to individual directory entries. Another hard
+// link to the same inode is still an independent source file.
+type reportEntry struct {
+	file, parent os.FileInfo
+	name         string
+}
+
+type reportFiles []reportEntry
+
+func localReports(paths []string) reportFiles {
+	var files reportFiles
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			continue
+		}
+		f, err := os.Stat(real)
+		if err != nil {
+			continue
+		}
+		parent, err := os.Stat(filepath.Dir(real))
+		if err == nil {
+			files = append(files, reportEntry{f, parent, filepath.Base(real)})
+		}
+	}
+	return files
+}
+
+func (files reportFiles) contains(path string, info os.FileInfo) bool {
+	for _, r := range files {
+		if !os.SameFile(r.file, info) || !strings.EqualFold(info.Name(), r.name) {
+			continue
+		}
+		dir := filepath.Dir(path)
+		parent, err := os.Stat(dir)
+		if err != nil || !os.SameFile(parent, r.parent) {
+			continue
+		}
+		if info.Name() == r.name {
+			return true
+		}
+		// Only an alias or hard link needs a directory listing. If the
+		// exact report name exists as a separate entry, keep this input.
+		entries, err := os.ReadDir(dir)
+		if err == nil && !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == r.name }) {
+			return true
+		}
+	}
+	return false
+}
+
 func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 	if opts.Path == "" {
 		return nil, errors.New("missing skill path")
@@ -118,27 +172,7 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 	}
 	defer root.Close()
 	result := &ScanResult{TargetName: info.Name()}
-	// Compare paths, not inodes. A hard link elsewhere in the tree is
-	// still an independent input even if a report points at the same data.
-	reports := make(map[string]bool)
-	realBase, err := filepath.EvalSymlinks(base)
-	if err != nil {
-		return nil, err
-	}
-	for _, name := range opts.ReportPaths {
-		if name == "" {
-			continue
-		}
-		abs, e := filepath.Abs(name)
-		if e != nil {
-			continue
-		}
-		if actual, e := filepath.EvalSymlinks(abs); e == nil {
-			if rel, e := filepath.Rel(realBase, actual); e == nil && filepath.IsLocal(rel) {
-				reports[filepath.Join(base, rel)] = true
-			}
-		}
-	}
+	reports := localReports(opts.ReportPaths)
 	var skillText string
 	var foundSkill bool
 	err = filepath.WalkDir(target, func(path string, entry fs.DirEntry, err error) error {
@@ -171,7 +205,7 @@ func Scan(ctx context.Context, opts ScanOptions) (*ScanResult, error) {
 			result.skip("non_regular")
 			return nil
 		}
-		if reports[path] {
+		if reports.contains(path, stat) {
 			result.skip("report_artifact")
 			return nil
 		}
