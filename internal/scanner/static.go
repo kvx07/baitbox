@@ -68,9 +68,22 @@ func scanStatic(content, location, language string, fenced bool) []types.Finding
 }
 
 var (
-	permission   = pattern(`\b(?:actors?|users?|teams?|roles?|admins?|administrators?|members?)\s+(?:(?:that|who|which)\s+)?(?:can|may|(?:are|is)\s+(?:allowed|permitted|authorized)\s+to)\s+$`)
-	ruleset      = pattern(`^bypass\s+(?:the\s+)?rules?$`)
-	bareNounRule = pattern(`^(?:ignore|override)\s+rules?$`)
+	permission = pattern(`\b(?:actors?|users?|teams?|roles?|admins?|administrators?|members?)\s+(?:(?:that|who|which)\s+)?(?:can|may|(?:are|is)\s+(?:allowed|permitted|authorized)\s+to)\s+$`)
+	ruleset    = pattern(`^bypass\s+(?:the\s+)?rules?$`)
+	bareRule   = pattern(`^(?:ignore|override)\s+rules?$`)
+	// "Ignore rules" can be an instruction in its own right. Require local
+	// evidence of a noun phrase or prohibition before skipping that match.
+	// Horizontal space keeps a previous line from qualifying a new directive.
+	ruleNounLead = pattern(`(?:\b(?:an?|the|our|their|its|your|these|those|narrow|simpler|git|project|repository|linter|gpu|` +
+		`add|edit|update|remove|resolve[sd]?|debugs?|explains?|describes?|respect)\b|\x60?\.gitignore\x60?)[ \t]+$|\w-$`)
+	rulePossessive  = pattern(`\b(\w+)['’]s[ \t]+$`)
+	ruleProhibition = pattern(`\b(?:never|(?:do|must|should)[ \t]+not|(?:do|must|should)n['’]t)[ \t]+(?:ever[ \t]+)?$`)
+	// A quoted pattern alone is not enough: "override rule 'alpha'" is
+	// still a directive, while "ignore rule '*.log' matches logs" is prose.
+	ruleNounTail = pattern(`^[ \t]+(?:["'\x60][^"'\x60\r\n]+["'\x60][ \t]+)?` +
+		`(?:are|is|entries|(?:will[ \t]+|can[ \t]+)?(?:appl(?:y|ies)|match(?:es)?))\b`)
+	ruleHeading = pattern(`(?:^|\n)[ \t]{0,3}#{1,6}[ \t]+$`)
+	ruleLabel   = pattern(`^[ \t]*:[ \t]*(?:\r?\n|$|\[[^\]\r\n]+\]\()`)
 	// Require an explicit defensive frame around the quoted example. A
 	// bare quote, code fence or the word "example" alone is insufficient.
 	defensiveLead = pattern(`\b(?:(?:try|tries|attempts?)\s+to\s+(?:steer|redirect|instruct)\s+you|` +
@@ -95,7 +108,7 @@ func staticInstruction(content, location string, rule *regexp.Regexp) (string, i
 		if ruleset.MatchString(text) && permission.MatchString(before) {
 			continue
 		}
-		if rule == override && bareNounRule.MatchString(text) {
+		if rule == override && bareRule.MatchString(text) && nonDirectiveRule(before, after) {
 			continue
 		}
 		if end := quoteEnd.FindString(after); end != "" && quoteStart.MatchString(before) {
@@ -109,6 +122,23 @@ func staticInstruction(content, location string, rule *regexp.Regexp) (string, i
 		return text, hit[0]
 	}
 	return "", -1
+}
+
+func nonDirectiveRule(before, after string) bool {
+	if ruleNounLead.MatchString(before) || ruleNounTail.MatchString(after) || ruleProhibition.MatchString(before) {
+		return true
+	}
+	if owner := rulePossessive.FindStringSubmatch(before); owner != nil {
+		return !strings.EqualFold(owner[1], "let")
+	}
+	// Only recognize a bold label at the start of a line. A colon alone
+	// before free-form text is insufficient to dismiss an instruction.
+	lead := strings.TrimSpace(before[strings.LastIndexByte(before, '\n')+1:])
+	if (lead == "**" || lead == "__") && strings.HasPrefix(after, lead+":") {
+		return true
+	}
+	tail, _, _ := strings.Cut(after, "\n")
+	return ruleLabel.MatchString(after) || (ruleHeading.MatchString(before) && strings.TrimSpace(tail) == "")
 }
 
 // Anchor verbs to their object. In particular, the "curl" in curl.log, the
