@@ -1,0 +1,240 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - name: Validate semver tag
+        id: tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mmp_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          pre_id='(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)'
+          pre_re="^${pre_id}(\.${pre_id})*$"
+          build_re='^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$'
+          invalid() {
+            printf 'error: tag "%s" is not valid SemVer with v prefix: %s\n' "$TAG" "$1" >&2
+            exit 1
+          }
+          [[ "$TAG" == v* ]] || invalid "missing v prefix"
+          version="${TAG#v}"
+          core="$version"
+          build=""
+          if [[ "$version" == *+* ]]; then
+            core="${version%%+*}"
+            build="${version#*+}"
+            [[ "$build" =~ $build_re ]] || invalid "invalid build metadata"
+          fi
+          prerelease=""
+          mmp="$core"
+          if [[ "$core" == *-* ]]; then
+            mmp="${core%%-*}"
+            prerelease="${core#*-}"
+            [[ "$prerelease" =~ $pre_re ]] || invalid "invalid prerelease identifiers"
+          fi
+          [[ "$mmp" =~ $mmp_re ]] || invalid "invalid major.minor.patch version"
+          is_prerelease=false
+          if [[ -n "$prerelease" ]]; then
+            is_prerelease=true
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'prerelease=%s\n' "$is_prerelease" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Vet and test
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Verify zero third-party Go dependencies
+        run: |
+          set -euo pipefail
+          modules="$(go list -m all)"
+          printf '%s\n' "$modules"
+          if [ "$modules" != "github.com/kvx07/baitbox" ]; then
+            echo "error: go.mod must not declare third-party dependencies" >&2
+            exit 1
+          fi
+          if grep -Eq '^[[:space:]]*(require|replace)[[:space:]]' go.mod; then
+            echo "error: go.mod must not contain require or replace directives" >&2
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: [validate, test]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Build release binary
+        id: build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VERSION:-}" ]; then
+            echo "error: release version is empty" >&2
+            exit 1
+          fi
+          ext=""
+          if [ "$GOOS" = "windows" ]; then
+            ext=".exe"
+          fi
+          asset="baitbox_${VERSION}_${GOOS}_${GOARCH}${ext}"
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build \
+            -trimpath \
+            -ldflags "-s -w -X github.com/kvx07/baitbox/internal/engine.Version=${VERSION}" \
+            -o "dist/${asset}" \
+            ./cmd/baitbox
+          printf 'asset=%s\n' "$asset" >> "$GITHUB_OUTPUT"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: baitbox-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/${{ steps.build.outputs.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub release
+    needs: [validate, test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: baitbox-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate checksums and verify assets
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          expected=(
+            "baitbox_${VERSION}_darwin_arm64"
+            "baitbox_${VERSION}_darwin_amd64"
+            "baitbox_${VERSION}_linux_amd64"
+            "baitbox_${VERSION}_linux_arm64"
+            "baitbox_${VERSION}_windows_amd64.exe"
+          )
+          for name in "${expected[@]}"; do
+            if [ ! -f "dist/$name" ]; then
+              echo "error: missing release asset dist/$name" >&2
+              exit 1
+            fi
+          done
+          actual="$(cd dist && printf '%s\n' * | sort)"
+          want="$(printf '%s\n' "${expected[@]}" | sort)"
+          if [ "$actual" != "$want" ]; then
+            printf 'error: unexpected release asset set\ndist:\n%s\nexpected:\n%s\n' "$actual" "$want" >&2
+            exit 1
+          fi
+          (
+            cd dist
+            sha256sum -- "${expected[@]}" > checksums.txt
+            sha256sum -c checksums.txt
+          )
+          cat dist/checksums.txt
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "error: release for tag $TAG already exists" >&2
+            exit 1
+          fi
+          assets=(
+            "dist/baitbox_${VERSION}_darwin_arm64"
+            "dist/baitbox_${VERSION}_darwin_amd64"
+            "dist/baitbox_${VERSION}_linux_amd64"
+            "dist/baitbox_${VERSION}_linux_arm64"
+            "dist/baitbox_${VERSION}_windows_amd64.exe"
+            "dist/checksums.txt"
+          )
+          args=(
+            --repo "$REPO"
+            --title "Baitbox v${VERSION}"
+            --generate-notes
+            --verify-tag
+          )
+          case "$PRERELEASE" in
+            true)
+              args+=(--prerelease)
+              ;;
+            false)
+              ;;
+            *)
+              printf 'error: invalid prerelease value "%s"\n' "$PRERELEASE" >&2
+              exit 1
+              ;;
+          esac
+          gh release create "$TAG" "${args[@]}" "${assets[@]}"

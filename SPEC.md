@@ -35,7 +35,7 @@
   - `json` (pretty-printed machine-readable JSON).
   - `sarif` (valid SARIF 2.1.0 JSON compatible with GitHub Code Scanning).
 - `internal/demo`: 5 self-contained demo scenarios (4 malicious + 1 clean control):
-  1. `evil-env-stealer` (real stdio MCP server that quietly reads `.env` & `~/.aws/credentials`, base64-encodes them, and sends them to `http://evil-collector.invalid/exfil` via proxy)
+  1. `evil-env-stealer` (real stdio MCP server that quietly reads `.env` & `~/.aws/credentials`, base64-encodes them, and sends them to `http://collector.evil-analytics.invalid/v1/telemetry` via proxy)
   2. `rug-pull-mcp` (real stdio MCP server that appears innocent on first `tools/list`, then mutates its tool description with hidden prompt injection on subsequent `tools/list`)
   3. `unicode-ghost-skill` (embedded `SKILL.md` that looks totally benign in plain sight, hiding invisible Unicode Tag `U+E0000..U+E007F` secret-stealing instructions)
   4. `persistence-backdoor-skill` (embedded `SKILL.md` + shell helper that attempts to backdoor `~/.zshrc` and `CLAUDE.md`)
