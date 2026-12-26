@@ -21,12 +21,19 @@ Local static scans and the five included demos work offline without API keys. Th
 
 > **Start with `scan`.** It never runs skill scripts. `detonate` starts an actual process and probes its tools. In the default host mode that process runs with your OS permissions. Use a disposable VM for unfamiliar executables.
 
-## Build and try it
+## Install and try it
 
-This checkout identifies itself as `0.5.0`. Build from this source to try the features below. [Published binaries](https://github.com/kvx07/baitbox/releases) and `go install github.com/kvx07/baitbox/cmd/baitbox@latest` follow published versions and may differ.
+Download the [v0.5.0 binary](https://github.com/kvx07/baitbox/releases/tag/v0.5.0) for your OS and architecture. Compare its SHA-256 digest with the matching line in `checksums.txt`. On macOS and Linux, rename the verified file to `baitbox` and run `chmod +x baitbox`. On Windows, use `baitbox.exe`.
+
+With Go 1.24 or newer, you can install the same version directly into the current directory or build from a checkout with `go build -o baitbox ./cmd/baitbox`.
 
 ```sh
-go build -o baitbox ./cmd/baitbox
+GOBIN="$PWD" go install github.com/kvx07/baitbox/cmd/baitbox@v0.5.0
+```
+
+Try the built-in examples from the directory containing the binary.
+
+```sh
 ./baitbox version
 ./baitbox doctor
 ./baitbox demo --no-color
@@ -127,7 +134,7 @@ LOW, MEDIUM, HIGH and CRITICAL add 5, 15, 30 and 50 points respectively, capped 
 
 ## GitHub Actions and SARIF
 
-Use a reviewed commit of [the composite action](./action.yml) once it is available in the repository. Replace `REVIEWED_COMMIT_SHA` with its full commit ID. The example publishes scan results even when the verdict fails the step. It skips incomplete reports. Check [GitHub's SARIF upload requirements](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file) and review report contents before enabling upload.
+The example pins [the composite action](./action.yml) to a full commit ID. It uploads complete scan results even when the verdict fails the step. Check [GitHub's SARIF upload requirements](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file) and review report contents before enabling upload.
 
 ```yaml
 name: Baitbox
@@ -144,7 +151,7 @@ jobs:
         with:
           persist-credentials: false
       - id: audit
-        uses: kvx07/baitbox@REVIEWED_COMMIT_SHA
+        uses: kvx07/baitbox@366edbe1db9628138c9e5c4a13603df067b78b19
         with:
           mode: scan
           target: .
@@ -157,7 +164,7 @@ jobs:
           sarif_file: ${{ steps.audit.outputs.output-file }}
 ```
 
-`fail-on` accepts `malicious` (default) or `suspicious`. Outputs are `exit-code`, `verdict` and `output-file`. Use `format: html` with a matching filename for an offline artifact. This checkout also supports `baseline` and `explain`. For `mode: detonate`, `command` is a trusted, whitespace-separated argument list without shell expansion. Use the CLI for arguments containing spaces. `isolate`, `image` and `watch-reads` apply to that mode only. Never execute a command supplied by a pull request.
+`fail-on` accepts `malicious` (default) or `suspicious`. Outputs are `exit-code`, `verdict` and `output-file`. Use `format: html` with a matching filename for an offline artifact. Use `baseline` to compare results and `explain` for scoring details. For `mode: detonate`, `command` is a trusted, whitespace-separated argument list without shell expansion. Use the CLI for arguments containing spaces. `isolate`, `image` and `watch-reads` apply to that mode only. Never execute a command supplied by a pull request.
 
 ## Detection coverage
 

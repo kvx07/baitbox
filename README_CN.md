@@ -21,12 +21,19 @@
 
 > **建议先用 `scan`。** 它只读取文本，不执行技能脚本。`detonate` 会启动真实进程并调用其工具，默认以当前系统用户的权限运行。对陌生可执行文件，请使用一次性虚拟机。
 
-## 构建和试用
+## 安装和试用
 
-当前源码的版本号为 `0.5.0`。要试用下文的功能，请从本地源码构建。[已发布的二进制](https://github.com/kvx07/baitbox/releases)和 `go install github.com/kvx07/baitbox/cmd/baitbox@latest` 跟随公开版本，功能可能不同。
+在 [v0.5.0 发布页](https://github.com/kvx07/baitbox/releases/tag/v0.5.0) 下载与系统和处理器匹配的程序，对照 `checksums.txt` 中对应文件的 SHA-256 校验值。确认一致后，macOS 和 Linux 用户将文件重命名为 `baitbox` 并运行 `chmod +x baitbox`，Windows 用户将文件重命名为 `baitbox.exe`。
+
+如果已安装 Go 1.24 或更高版本，可以用下方命令将同一版本安装到当前目录，也可以在源码目录运行 `go build -o baitbox ./cmd/baitbox` 自行构建。
 
 ```sh
-go build -o baitbox ./cmd/baitbox
+GOBIN="$PWD" go install github.com/kvx07/baitbox/cmd/baitbox@v0.5.0
+```
+
+在程序所在目录试用内置示例。
+
+```sh
 ./baitbox version
 ./baitbox doctor
 ./baitbox demo --no-color
@@ -127,7 +134,7 @@ LOW、MEDIUM、HIGH、CRITICAL 分别计 5、15、30、50 分，总分上限为 
 
 ## GitHub Actions 和 SARIF
 
-待[组合 Action](./action.yml) 对应提交可用后，把 `REVIEWED_COMMIT_SHA` 替换为已审查的完整提交 ID。下例即使判定结果使扫描步骤失败，也会提交完整报告，并跳过未完成的报告。启用上传前，请核对[GitHub 的 SARIF 上传要求](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file)和报告内容。
+下例用完整的提交 ID 固定[组合 Action](./action.yml) 的版本。即使判定结果使扫描步骤失败，也会上传完整报告，跳过未完成的报告。启用上传前，请核对[GitHub 的 SARIF 上传要求](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file)和报告内容。
 
 ```yaml
 name: Baitbox
@@ -144,7 +151,7 @@ jobs:
         with:
           persist-credentials: false
       - id: audit
-        uses: kvx07/baitbox@REVIEWED_COMMIT_SHA
+        uses: kvx07/baitbox@366edbe1db9628138c9e5c4a13603df067b78b19
         with:
           mode: scan
           target: .
@@ -157,7 +164,7 @@ jobs:
           sarif_file: ${{ steps.audit.outputs.output-file }}
 ```
 
-`fail-on` 接受 `malicious`（默认）或 `suspicious`。输出为 `exit-code`、`verdict`、`output-file`。需要离线报告时可选 `format: html` 并设置对应文件名。当前源码还支持 `baseline` 和 `explain`。使用 `mode: detonate` 时，`command` 按空白字符分隔可信参数，不进行 Shell 展开。参数内部有空格时请直接使用 CLI。`isolate`、`image` 和 `watch-reads` 仅适用于该模式。请勿执行来自拉取请求的命令。
+`fail-on` 接受 `malicious`（默认）或 `suspicious`。输出为 `exit-code`、`verdict`、`output-file`。需要离线报告时可选 `format: html` 并设置对应文件名。用 `baseline` 对比结果，用 `explain` 查看评分依据。使用 `mode: detonate` 时，`command` 按空白字符分隔可信参数，不进行 Shell 展开。参数内部有空格时请直接使用 CLI。`isolate`、`image` 和 `watch-reads` 仅适用于该模式。请勿执行来自拉取请求的命令。
 
 ## 检测范围
 
