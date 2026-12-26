@@ -287,8 +287,11 @@ func ScanTarget(ctx context.Context, target string, opts Options) (r *types.Repo
 		// random checkout directory in the report.
 		r.TargetName = strings.TrimSpace(target)
 		if u, e := url.Parse(r.TargetName); e == nil {
-			u.User, u.RawQuery, u.Fragment, u.ForceQuery = nil, "", "", false
+			u.User, u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = nil, "", "", "", false
 			r.TargetName = u.String()
+		} else if at := strings.IndexAny(r.TargetName, "?#"); at >= 0 {
+			// SCP-style Git remotes are not necessarily URLs.
+			r.TargetName = r.TargetName[:at]
 		}
 	}
 

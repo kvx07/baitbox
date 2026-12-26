@@ -62,13 +62,21 @@ func complete(ctx context.Context, client *http.Client, cfg *LLMConfig, messages
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(request))
 	if err != nil {
-		return message{}, err
+		return message{}, errors.New("invalid agent endpoint")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	resp, err := client.Do(req)
 	if err != nil {
-		return message{}, err
+		// The HTTP error can contain the entire URL, including tokens in
+		// the route or query. Preserve cancellation and timeout semantics.
+		if ctx.Err() != nil {
+			return message{}, ctx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return message{}, fmt.Errorf("agent request: %w", context.DeadlineExceeded)
+		}
+		return message{}, errors.New("agent request failed, check the endpoint, connection and TLS settings")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
