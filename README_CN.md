@@ -2,47 +2,58 @@
 
 # Baitbox
 
-**在安装前检查 Agent Skill，用诱饵凭证探测 MCP 服务。**
-
 [![CI](https://github.com/kvx07/baitbox/actions/workflows/ci.yml/badge.svg)](https://github.com/kvx07/baitbox/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-2ea44f)](./go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-[English](./README.md) | **简体中文**
+**一个文本格式化工具，为什么要读你的 SSH 私钥？**
 
-<br />
+Baitbox 能查找 Agent 技能中的隐藏指令，也能用诱饵凭证探测 MCP 服务。
 
-<img src="./assets/demo.gif" alt="Baitbox v0.2.0 终端演示" width="840" />
+**[免安装在线演示](https://kvx07.github.io/baitbox/?lang=zh)** · [下载 v0.5.0](https://github.com/kvx07/baitbox/releases/tag/v0.5.0) · [English](./README.md)
+
+<a href="https://kvx07.github.io/baitbox/?lang=zh"><img src="./assets/demo-zh.png" alt="打开交互演示，对比调用前后 format_text 的工具说明" width="920" /></a>
 
 </div>
 
-本地静态扫描和五个内置演示均可离线运行，无需 API 密钥。命令行程序只依赖 Go 标准库。构建需要 Go 1.24 或更高版本。
+打开 `rug-pull-mcp`，对比两次 `tools/list` 返回的工具说明。起初，`format_text` 只负责整理文本。调用一次后，说明里多了一条要求助手读取 SSH 私钥的指令。Baitbox 用 `BB-MCP-001` 标出了这处变化。本次探测记录了 0 次网络请求、0 处文件变化。
 
-> **建议先用 `scan`。** 它只读取文本，不执行技能脚本。`detonate` 会启动真实进程并调用其工具，默认以当前系统用户的权限运行。对陌生可执行文件，请使用一次性虚拟机。
+网页自带五个内置案例的脱敏记录。你可以直接在浏览器中回放，查看告警和时间线。
 
 ## 安装和试用
 
 在 [v0.5.0 发布页](https://github.com/kvx07/baitbox/releases/tag/v0.5.0) 下载与系统和处理器匹配的程序，对照 `checksums.txt` 中对应文件的 SHA-256 校验值。确认一致后，macOS 和 Linux 用户将文件重命名为 `baitbox` 并运行 `chmod +x baitbox`，Windows 用户将文件重命名为 `baitbox.exe`。
 
-如果已安装 Go 1.24 或更高版本，可以用下方命令将同一版本安装到当前目录，也可以在源码目录运行 `go build -o baitbox ./cmd/baitbox` 自行构建。
+<details>
+<summary>用 Go 1.24 或更高版本安装，或从源码构建</summary>
+
+命令行程序只依赖 Go 标准库。用下方命令将同一版本安装到当前目录，也可以在源码目录运行 `go build -o baitbox ./cmd/baitbox` 自行构建。
 
 ```sh
 GOBIN="$PWD" go install github.com/kvx07/baitbox/cmd/baitbox@v0.5.0
 ```
 
-在程序所在目录试用内置示例。
+</details>
+
+在程序所在目录运行下面的命令，试用全部五个内置案例。内置演示和本地静态扫描均可离线运行，无需 API 密钥。
 
 ```sh
-./baitbox version
-./baitbox doctor
-./baitbox demo --no-color
 ./baitbox demo --format html --output demo.html
 ```
 
 在浏览器中直接打开 `demo.html`，即可按名称查找目标，按判定结果和严重程度筛选，查看单条告警和活动时间线。基线报告还可以选择 **New** 只看新增告警。样式与脚本都在同一个文件里，无需启动服务器。
 
-下表来自一次本地实测。耗时随运行环境变化。最后一行只统计这四个攻击场景和一个正常对照。
+<details>
+<summary>运行环境自检并查看终端输出</summary>
+
+```sh
+./baitbox version
+./baitbox doctor
+./baitbox demo --no-color
+```
+
+这次本地实测包含四个攻击场景和一个正常对照。
 
 ```text
 ╔═════════════════════════════════════════════════════════════════════════════╗
@@ -60,7 +71,11 @@ GOBIN="$PWD" go install github.com/kvx07/baitbox/cmd/baitbox@v0.5.0
 Caught 4/4 attacks with 0 false positives
 ```
 
+</details>
+
 ## 扫描与基线对比
+
+> **建议先用 `scan`。** 它只读取文本，不执行技能脚本。`detonate` 会启动真实进程并调用其工具，默认以当前系统用户的权限运行。对陌生可执行文件，请使用一次性虚拟机。
 
 ```sh
 ./baitbox scan --explain ./skills/example/SKILL.md
@@ -73,9 +88,9 @@ Caught 4/4 attacks with 0 false positives
 把示例路径换成实际目标。远程扫描需要 Git 和网络连接。Baitbox 在临时目录浅克隆，禁用 Git 钩子、外部过滤器和本地文件协议。请勿把凭证写入 URL。路径以短横线开头时，请在路径前加 `--`。
 
 - **覆盖范围**　目录模式检查 `.md .markdown .mdx .yaml .yml .json .sh .zsh .bash .py .js .ts .jsx .tsx .mjs .cjs .rb .ps1 .go` 文件。直接指定单个文件时不限扩展名。输入须为不超过 2 MiB、无 NUL 的 UTF-8 普通文本文件。跳过符号链接、`.git` 和 `node_modules`。`coverage.skippedByReason` 显示跳过原因。跳过的目录只计一次，不统计其内容。没有可扫描文件时返回错误。
-- **基线对比**　使用同一目标上一次完整扫描的单份 JSON，最大 64 MiB。建议把报告保存在扫描目录外。目录内已有的输出文件必须是可识别的 Baitbox 报告且不超过 64 MiB，空白占位文件也会受到保护。先检查目标名和类型，再按规则、类别、严重程度、相对路径、证据及截断前的摘要匹配。忽略随机 ID、行号和时间。`new` 和 `unchanged` 标记当前告警，`absent` 统计本次未见的旧告警。判断是否已修复前，请核对扫描覆盖范围。所有当前告警仍参与计分。
+- **基线对比**　使用同一目标上一次完整扫描的单份 JSON，最大 64 MiB。建议把报告保存在扫描目录外。目录内已有的输出文件必须是可识别的 Baitbox 报告且不超过 64 MiB，空白占位文件也会受到保护。先检查目标名和类型，再按规则、类别、严重程度、相对路径、证据及截断前的摘要匹配。忽略随机 ID、行号和时间。`new` 和 `unchanged` 标记当前告警，`absent` 统计本次未见的旧告警。复核这些旧告警时，请对比两次扫描的覆盖范围。本次所有告警都参与计分。
 - **批量扫描**　`--batch` 按输入顺序逐个扫描，单个目标失败后继续，最终返回最高退出码。`--timeout` 对每个目标分别计时。仅支持静态扫描，与 `--baseline` 互斥。JSON 输出有序数组，SARIF 输出包含多个 run 的单份文档。
-- **理解告警**　`--explain` 列出观察到的行为、模拟请求或静态匹配，说明分值和复核方法。置信度衡量证据与行为的关联程度，文档或测试中的示例可能为低置信度。它不影响计分，也不能预测恶意意图。可参考每条规则只取最高分的辅助分数判断重复告警的影响，并查看标注的源文件行。
+- **理解告警**　`--explain` 列出观察到的行为、模拟请求或静态匹配，说明分值和复核方法。严重程度决定分值，置信度反映证据强度。遇到低置信度告警，可查看标注的源文件行，确认是否为测试数据或文档示例。将总分与 `assessment.distinctRuleScore` 对比，可了解重复告警的影响。后者对每条规则只计算一次最高分。
 
 ### 可选的 Agent 模拟
 
@@ -89,7 +104,7 @@ Caught 4/4 attacks with 0 false positives
 
 ## 探测 MCP 服务
 
-请先试用项目自带的可信示例。`--watch-reads` 记录诱饵文件访问时间的变化。这类线索不计分，可能延迟、缺失或由其他进程造成。
+请先试用项目自带的可信示例。`--watch-reads` 记录诱饵文件访问时间的变化。这类事件计 0 分。其他进程也会触发时间更新，部分文件系统会延迟或跳过更新。
 
 ```sh
 ./baitbox detonate --watch-reads --explain -- ./baitbox __demo-mcp clean-calculator-mcp
@@ -127,10 +142,10 @@ Baitbox 通过 Docker CLI 连接 `/var/run/docker.sock` 或 `DOCKER_HOST=unix://
 | --- | --- | --- |
 | `0` | `SAFE` | 已完成探测，分数低于 20。演示、自检、帮助和版本查询成功时也返回 0。 |
 | `1` | `SUSPICIOUS` | 得分至少 20 或存在 HIGH 告警，且未达到更高等级。 |
-| `2` | `MALICIOUS` | 得分至少 60 或存在 CRITICAL 告警。静态匹配还需结合上下文复核。 |
+| `2` | `MALICIOUS` | 得分至少 60 或存在 CRITICAL 告警。请查看静态告警对应的源文件行。 |
 | `3` | `ERROR` | 参数错误、运行失败、超时、中断或未能完成扫描。 |
 
-LOW、MEDIUM、HIGH、CRITICAL 分别计 5、15、30、50 分，总分上限为 100。`SAFE` 只适用于本次实际检查的内容。若收到部分报告，请检查 `incomplete` 和退出码。SARIF 用 `executionSuccessful: false` 标记未完成的运行。
+LOW、MEDIUM、HIGH、CRITICAL 分别计 5、15、30、50 分，总分上限为 100。查看 `coverage.filesScanned` 和 `coverage.skippedByReason` 可核对静态扫描范围。收到部分报告时，请检查 `incomplete` 和退出码。SARIF 用 `executionSuccessful: false` 标记未完成的运行。
 
 ## GitHub Actions 和 SARIF
 

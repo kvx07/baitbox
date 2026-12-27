@@ -1,0 +1,64 @@
+name: Demo site
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/pages.yml']
+  pull_request:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check demo files
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Stage public files and check JavaScript syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Pages archiver follows symlinks. Only stage known, regular files.
+          out="$RUNNER_TEMP/baitbox-pages"
+          mkdir "$out"
+          [[ ! -L site && -d site ]] || { echo "Expected a real site directory"; exit 1; }
+          for file in site/{index.html,app.js,style.css,icon.svg,preview.png}; do
+            if [[ -L "$file" || ! -f "$file" || ! -s "$file" ]]; then
+              echo "Expected a nonempty regular file at $file"
+              exit 1
+            fi
+            cp "$file" "$out/"
+          done
+          node --check "$out/app.js"
+
+      - name: Upload demo
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/baitbox-pages
+
+  deploy:
+    name: Publish demo
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
