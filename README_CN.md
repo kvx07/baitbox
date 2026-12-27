@@ -207,3 +207,7 @@ jobs:
 ## 开源协议
 
 [MIT](./LICENSE) © 2026 kvx07
+
+## 友情链接
+
+[LINUX DO](https://linux.do/)
