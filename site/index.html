@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#082d30">
+  <title>Baitbox · Interactive MCP and agent skill demo</title>
+  <meta name="description" content="Explore five recorded Baitbox audits. Compare MCP tool descriptions, see a blocked transfer and inspect hidden instructions in agent skills. No installation or uploads.">
+  <meta property="og:title" content="Baitbox · What changed after one MCP tool call?">
+  <meta property="og:description" content="Explore five recorded security reports for MCP servers and agent skills in your browser.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://kvx07.github.io/baitbox/preview.png">
+  <meta property="og:image:alt" content="Baitbox showing a change in the description of a simulated formatting tool">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="wrap top">
+      <a class="brand" href="./" aria-label="Baitbox"><img src="./icon.svg" alt="" width="37" height="37">Baitbox</a>
+      <div class="links">
+        <a id="lang" href="?lang=zh" hreflang="zh-CN">中文</a>
+        <a class="git" href="https://github.com/kvx07/baitbox">GitHub <span aria-hidden="true">↗</span></a>
+        <a id="download" href="https://github.com/kvx07/baitbox/releases/tag/v0.5.0">Get Baitbox</a>
+      </div>
+    </div>
+  </header>
+  <main>
+    <div class="sky">
+      <div class="wrap hero">
+        <div class="intro">
+          <div class="kicker"><span id="mode">Recorded demo</span> <span class="bar">/</span> <span id="position">01 of 05</span></div>
+          <h1 id="headline">Why does a formatter need an SSH key?</h1>
+          <p id="lead">Explore five recorded Baitbox reports for MCP servers and agent skills.</p>
+        </div>
+        <!-- The canary hangs above the vault. All drawing and type are local. -->
+        <svg class="vault" viewBox="0 0 390 236" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="glass" x1="0" x2=".85" y1="1" y2=".05">
+              <stop stop-color="#0a7977" stop-opacity=".55"/><stop offset="1" stop-color="#5bfdd7" stop-opacity=".28"/>
+            </linearGradient>
+            <linearGradient id="wall" x1=".5" x2=".5" y1="0" y2="1">
+              <stop stop-color="#40eec9" stop-opacity=".27"/><stop offset="1" stop-color="#04272c" stop-opacity=".78"/>
+            </linearGradient>
+            <radialGradient id="aura">
+              <stop stop-color="#3bffd0" stop-opacity=".22"/><stop offset="1" stop-color="#16b6b0" stop-opacity="0"/>
+            </radialGradient>
+            <pattern id="mesh" patternUnits="userSpaceOnUse" width="54" height="28">
+              <path d="m0 0 54 28m0-28L0 28" stroke="#45baa9" stroke-opacity=".23" stroke-width=".7"/>
+            </pattern>
+            <radialGradient id="fade"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+            <mask id="net"><ellipse cx="192" cy="141" rx="201" ry="96" fill="url(#fade)"/></mask>
+          </defs>
+          <path fill="url(#mesh)" mask="url(#net)" d="M0 0h390v236H0z"/>
+          <ellipse fill="url(#aura)" cx="196" cy="114" rx="163" ry="120"/>
+          <g stroke="#5bdec3" stroke-linejoin="round">
+            <path opacity=".6" stroke-dasharray="4 5" d="m192 83 128 64-128 65-129-65z"/>
+            <path opacity=".45" d="m192 95 102 52-102 51-102-51z"/>
+            <path fill="#0c4043" d="m192 89 80 41v16l-80 41-80-41v-16z"/>
+            <path fill="url(#glass)" d="m192 89 80 41-80 41-80-41z"/>
+            <path d="M192 171v16m-80-50 80 41 80-41" opacity=".6"/>
+            <path fill="url(#glass)" d="m192 73 62 31v27l-62 32-62-32v-27z"/>
+            <path fill="url(#wall)" d="m192 73 62 31-62 32-62-32z"/>
+            <path stroke="#a4ffe6" d="M130 104l62 32 62-32m-62 32v27"/>
+            <path opacity=".52" stroke-dasharray="3 4" d="M130 104V66m124 38V66m-62-31v38m0 26v37"/>
+            <path fill="url(#glass)" d="m192 34 62 32-62 32-62-32z"/>
+            <path stroke="#9affea" d="m131 65 61 32 61-32"/>
+            <path opacity=".55" d="m130 103-45-22-33 16-25-13m227 19 36-18 40 20 35-18M112 146l-29 14-21-11-31 16m241-19 51 26 29-15"/>
+            <g fill="#8af9d8" stroke="none">
+              <circle cx="85" cy="81" r="2.5"/><circle cx="27" cy="84" r="3"/>
+              <circle cx="352" cy="157" r="3"/><circle cx="330" cy="105" r="2.6"/>
+              <circle cx="365" cy="87" r="2"/><circle cx="31" cy="165" r="2.5"/>
+            </g>
+          </g>
+          <g stroke="#ffe3a6" stroke-linejoin="round">
+            <path fill="#d39031" d="M177 71a13 13 0 1 0 17-12l27-14v-7l-33 16a13 13 0 0 0-11 17Z"/>
+            <path fill="#ffcc71" fill-rule="evenodd" d="M175 62c0-6 8-10 17-8l26-14 9 5-6 4-5-2-6 4 4 2-5 3-5-2-7 4c6 9-9 15-18 10-3-1-4-3-4-6Zm5 0a4 2.4 0 1 0 8 0 4 2.4 0 1 0-8 0Z"/>
+            <path d="M187 85v15m-7-7h14m35-68v10m-5-5h10" stroke-linecap="round"/>
+          </g>
+        </svg>
+      </div>
+    </div>
+    <div class="wrap body">
+      <nav id="cases" aria-label="Demo scenarios"></nav>
+      <noscript>This interactive replay needs JavaScript. 本页需要启用 JavaScript。 <a href="https://github.com/kvx07/baitbox#install-and-try-it">Run the demo locally ↗</a></noscript>
+      <section id="case" aria-labelledby="name"></section>
+      <div class="wrap-up">
+        <div id="privacy"></div>
+        <div class="quick-links">
+          <button type="button" id="share"><span aria-live="polite"></span></button>
+          <a id="next" href="?case=evil-env-stealer"></a>
+        </div>
+      </div>
+    </div>
+  </main>
+  <footer class="wrap"><span>Baitbox v0.5.0</span><a id="source" href="https://github.com/kvx07/baitbox/tree/v0.5.0/internal/demo">View fixtures ↗</a></footer>
+</body>
+</html>

@@ -2,47 +2,58 @@
 
 # Baitbox
 
-**Audit agent skills and probe MCP servers before installation.**
-
 [![CI](https://github.com/kvx07/baitbox/actions/workflows/ci.yml/badge.svg)](https://github.com/kvx07/baitbox/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-2ea44f)](./go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**English** | [简体中文](./README_CN.md)
+**Why would a text formatter ask for your SSH private key?**
 
-<br />
+Scan agent skills for hidden instructions and probe MCP servers with decoy credentials.
 
-<img src="./assets/demo.gif" alt="Baitbox v0.2.0 terminal demo" width="840" />
+**[Try the demo (no install)](https://kvx07.github.io/baitbox/?lang=en)** · [Download v0.5.0](https://github.com/kvx07/baitbox/releases/tag/v0.5.0) · [简体中文](./README_CN.md)
+
+<a href="https://kvx07.github.io/baitbox/?lang=en"><img src="./assets/demo-en.png" alt="Open the interactive demo to compare the format_text tool description before and after a call" width="920" /></a>
 
 </div>
 
-Local static scans and the five included demos work offline without API keys. The CLI uses only the Go standard library. Build with Go 1.24 or newer.
+In `rug-pull-mcp`, the first `tools/list` response described a simple text formatter. After one call to `format_text`, the next listing told the assistant to read an SSH private key. Baitbox flagged the change as `BB-MCP-001` and recorded 0 network requests and 0 file changes.
 
-> **Start with `scan`.** It never runs skill scripts. `detonate` starts an actual process and probes its tools. In the default host mode that process runs with your OS permissions. Use a disposable VM for unfamiliar executables.
+Explore the findings and timeline for all five built-in scenarios. The demo runs entirely in your browser using redacted recordings bundled with the page.
 
 ## Install and try it
 
 Download the [v0.5.0 binary](https://github.com/kvx07/baitbox/releases/tag/v0.5.0) for your OS and architecture. Compare its SHA-256 digest with the matching line in `checksums.txt`. On macOS and Linux, rename the verified file to `baitbox` and run `chmod +x baitbox`. On Windows, use `baitbox.exe`.
 
-With Go 1.24 or newer, you can install the same version directly into the current directory or build from a checkout with `go build -o baitbox ./cmd/baitbox`.
+<details>
+<summary>Install with Go 1.24+ or build from source</summary>
+
+The CLI uses only the Go standard library. Install the same version in the current directory or build from a checkout with `go build -o baitbox ./cmd/baitbox`.
 
 ```sh
 GOBIN="$PWD" go install github.com/kvx07/baitbox/cmd/baitbox@v0.5.0
 ```
 
-Try the built-in examples from the directory containing the binary.
+</details>
+
+Run all five scenarios from the directory containing the binary. The demos and local static scans work offline without API keys.
 
 ```sh
-./baitbox version
-./baitbox doctor
-./baitbox demo --no-color
 ./baitbox demo --format html --output demo.html
 ```
 
 Open `demo.html` locally. Find a target by name, filter by verdict or severity, and switch to the activity timeline. In a baseline report, select **New** to focus on new findings. The file embeds its own styles and scripts and needs no web server.
 
-One run on the built-in targets produced the table below. Timings vary. The last line covers four attack scenarios and a single clean control.
+<details>
+<summary>Check your environment and see the terminal output</summary>
+
+```sh
+./baitbox version
+./baitbox doctor
+./baitbox demo --no-color
+```
+
+This local run included four attack scenarios and one clean control.
 
 ```text
 ╔═════════════════════════════════════════════════════════════════════════════╗
@@ -60,7 +71,11 @@ One run on the built-in targets produced the table below. Timings vary. The last
 Caught 4/4 attacks with 0 false positives
 ```
 
+</details>
+
 ## Scan files and compare runs
+
+> **Start with `scan`.** It never runs skill scripts. `detonate` starts an actual process and probes its tools. In the default host mode that process runs with your OS permissions. Use a disposable VM for unfamiliar executables.
 
 ```sh
 ./baitbox scan --explain ./skills/example/SKILL.md
@@ -73,9 +88,9 @@ Caught 4/4 attacks with 0 false positives
 Replace sample paths with your targets. A Git URL requires Git and network access. Baitbox uses a temporary shallow checkout with Git hooks, external filters and the file protocol disabled. Avoid credentials in URLs. Use `--` before a path beginning with a dash.
 
 - **Coverage.** Directory scans include `.md .markdown .mdx .yaml .yml .json .sh .zsh .bash .py .js .ts .jsx .tsx .mjs .cjs .rb .ps1 .go`. A single explicit file can have any extension. Input must be regular, UTF-8, NUL-free text up to 2 MiB. The walk skips symlinks, `.git` and `node_modules`. See `coverage.skippedByReason` for exclusions. Skipped directories count once, without their contents. Zero eligible files is an error.
-- **Baselines.** Use one complete Baitbox scan JSON file up to 64 MiB from the same target. Keep reports outside the input tree. Inside that tree, an existing output must be a recognized Baitbox report up to 64 MiB. Empty placeholders are protected too. Matching uses target name and kind, then rule, category, severity, relative path, evidence and its digest if truncated. IDs, line moves and timestamps are ignored. `new` and `unchanged` are per finding. `absent` counts old matches no longer seen. Check coverage before concluding that an issue is fixed. All current findings still count.
+- **Baselines.** Use one complete Baitbox scan JSON file up to 64 MiB from the same target. Keep reports outside the input tree. Inside that tree, an existing output must be a recognized Baitbox report up to 64 MiB. Empty placeholders are protected too. Matching uses target name and kind, then rule, category, severity, relative path, evidence and its digest if truncated. IDs, line moves and timestamps are ignored. `new` and `unchanged` are per finding. `absent` counts old matches no longer seen. Compare the coverage of both scans when reviewing absent matches. Every current finding contributes to the score.
 - **Batches.** `--batch` scans targets sequentially, continues after individual errors and returns the highest exit code. Each target has its own `--timeout`. Batch mode accepts static scans only and excludes `--baseline`. JSON is an ordered array. SARIF is one document with multiple runs.
-- **Interpretation.** `--explain` shows what was observed, simulated or inferred, the score contribution and a review step. Confidence describes evidence strength. Test and documentation matches can have low confidence. It does not change scoring or estimate intent. The separate strongest-per-rule score helps identify repeated rules. Always inspect the cited lines.
+- **Interpretation.** `--explain` shows what was observed, simulated or inferred, the score contribution and a review step. Severity determines the points. Confidence describes the strength of the evidence. For a low-confidence match, check the cited lines for a test fixture or documentation example. Compare the total with `assessment.distinctRuleScore`, which counts the highest severity per rule once.
 
 ### Optional simulated agent
 
@@ -89,7 +104,7 @@ The provider receives the selected text, conversation and mock tool results, whi
 
 ## Probe a server
 
-Start with the trusted local demo. `--watch-reads` records changes to canary access timestamps. Those hints carry zero points and may be missing, delayed or caused by another process.
+Start with the trusted local demo. `--watch-reads` records changes to canary access timestamps. These events add 0 points. Other processes can trigger updates, and some filesystems delay or skip them.
 
 ```sh
 ./baitbox detonate --watch-reads --explain -- ./baitbox __demo-mcp clean-calculator-mcp
@@ -127,10 +142,10 @@ Treat reports as sensitive. They can contain source text, local paths, tool name
 | --- | --- | --- |
 | `0` | `SAFE` | Completed probe below 20 points. Successful demo, doctor, help and version commands also return 0. |
 | `1` | `SUSPICIOUS` | At least 20 points or a HIGH finding, below the malicious threshold. |
-| `2` | `MALICIOUS` | At least 60 points or a CRITICAL finding. Review static matches in context. |
+| `2` | `MALICIOUS` | At least 60 points or a CRITICAL finding. Inspect the source lines for static matches. |
 | `3` | `ERROR` | Invalid usage, runtime error, timeout, interruption or incomplete scan. |
 
-LOW, MEDIUM, HIGH and CRITICAL add 5, 15, 30 and 50 points respectively, capped at 100. `SAFE` only covers what was examined. Check `incomplete` and the exit code when a partial report exists. SARIF marks incomplete runs with `executionSuccessful: false`.
+LOW, MEDIUM, HIGH and CRITICAL add 5, 15, 30 and 50 points respectively, capped at 100. Check `coverage.filesScanned` and `coverage.skippedByReason` for the scope of a static scan. For partial reports, check `incomplete` and the exit code. SARIF marks incomplete runs with `executionSuccessful: false`.
 
 ## GitHub Actions and SARIF
 
